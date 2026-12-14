@@ -1,0 +1,25 @@
+{
+  "skill": "usage-billing-review",
+  "checks": [
+    {
+      "id": "metering",
+      "text": "必须定义计量点",
+      "pattern": "(?m)^\\s*-\\s*(计量|metering|计数)\\s*[:：]"
+    },
+    {
+      "id": "unit",
+      "text": "必须定义计价单位",
+      "pattern": "(?m)^\\s*-\\s*(单位|unit)\\s*[:：]"
+    },
+    {
+      "id": "boundary",
+      "text": "必须定义边界条件",
+      "pattern": "(?m)^\\s*-\\s*(边界|boundary|上限)\\s*[:：]"
+    },
+    {
+      "id": "free_quota",
+      "text": "必须定义免费额度",
+      "pattern": "(?m)^\\s*-\\s*(免费|free|quota)\\s*[:：]"
+    }
+  ]
+}

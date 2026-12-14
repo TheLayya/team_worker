@@ -1,0 +1,25 @@
+{
+  "skill": "evidence-review",
+  "checks": [
+    {
+      "id": "command",
+      "text": "每条结论必须有可复现命令",
+      "pattern": "(?m)^\\s*-\\s*(命令|command|cmd)\\s*[:：]"
+    },
+    {
+      "id": "output",
+      "text": "必须附实际回显",
+      "pattern": "(?m)^\\s*-\\s*(回显|output|输出)\\s*[:：]"
+    },
+    {
+      "id": "no_claim",
+      "text": "禁止「应该/大概」类声称",
+      "pattern": "(?m)^\\s*-\\s*(声称|claim)\\s*[:：]"
+    },
+    {
+      "id": "limitation",
+      "text": "必须写明局限",
+      "pattern": "(?m)^\\s*-\\s*(局限|limitation|未验证)\\s*[:：]"
+    }
+  ]
+}

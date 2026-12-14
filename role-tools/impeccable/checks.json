@@ -1,0 +1,25 @@
+{
+  "skill": "impeccable",
+  "checks": [
+    {
+      "id": "contrast",
+      "text": "对比度必须达标 (>=4.5)",
+      "pattern": "(?m)^\\s*-\\s*(对比度|contrast)\\s*[:：].*\\b(?:4\\.[5-9]|[5-9]\\.\\d)"
+    },
+    {
+      "id": "focus",
+      "text": "焦点顺序必须明确",
+      "pattern": "(?m)^\\s*-\\s*(焦点|focus|tab)\\s*[:：]"
+    },
+    {
+      "id": "spacing",
+      "text": "间距体系必须一致",
+      "pattern": "(?m)^\\s*-\\s*(间距|spacing|rem|px)\\s*[:：]"
+    },
+    {
+      "id": "copy",
+      "text": "文案必须无歧义",
+      "pattern": "(?m)^\\s*-\\s*(文案|copy|label)\\s*[:：]"
+    }
+  ]
+}

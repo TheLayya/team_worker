@@ -1,0 +1,25 @@
+{
+  "skill": "building-accessible-ui",
+  "checks": [
+    {
+      "id": "contrast",
+      "text": "必须定义颜色对比度",
+      "pattern": "(?m)^\\s*-\\s*(对比度|contrast|WCAG)\\s*[:：]"
+    },
+    {
+      "id": "labels",
+      "text": "必须定义表单标签",
+      "pattern": "(?m)^\\s*-\\s*(标签|label|aria)\\s*[:：]"
+    },
+    {
+      "id": "keyboard",
+      "text": "必须定义键盘可达",
+      "pattern": "(?m)^\\s*-\\s*(键盘|keyboard|tabindex)\\s*[:：]"
+    },
+    {
+      "id": "focus_order",
+      "text": "必须定义焦点顺序",
+      "pattern": "(?m)^\\s*-\\s*(焦点|focus)\\s*[:：]"
+    }
+  ]
+}

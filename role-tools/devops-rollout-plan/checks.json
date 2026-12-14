@@ -1,0 +1,53 @@
+{
+  "skill": "devops-rollout-plan",
+  "checks": [
+    {
+      "id": "deploy",
+      "text": "必须写明部署步骤",
+      "pattern": "(?m)^\\s*-\\s*(部署步骤|deploy|deployment steps)\\s*[:：]"
+    },
+    {
+      "id": "rollback",
+      "text": "必须写明回滚步骤，不只是触发条件",
+      "pattern": "(?m)^\\s*-\\s*(回滚步骤|rollback|rollback steps)\\s*[:：]"
+    },
+    {
+      "id": "canary",
+      "text": "必须定义灰度比例",
+      "pattern": "(?m)^\\s*-\\s*(灰度|canary|比例)\\s*[:：]"
+    },
+    {
+      "id": "metrics",
+      "text": "必须定义观察指标",
+      "pattern": "(?m)^\\s*-\\s*(指标|metric|错误率|延迟)\\s*[:：]"
+    },
+    {
+      "id": "trigger",
+      "text": "必须定义回滚触发",
+      "pattern": "(?m)^\\s*-\\s*(触发|trigger|阈值)\\s*[:：]"
+    },
+    {
+      "id": "owner",
+      "text": "必须定义责任人",
+      "pattern": "(?m)^\\s*-\\s*(责任人|owner|值班)\\s*[:：]"
+    },
+    {
+      "id": "deployment-evidence",
+      "text": "release-ready 必须绑定部署证据 ev-数字",
+      "release_ready": true,
+      "pattern": "(?m)^\\s*-\\s*(deployment_evidence|deployment-evidence)\\s*[:：]\\s*ev-[0-9]+\\s*$"
+    },
+    {
+      "id": "rollback-evidence",
+      "text": "release-ready 必须绑定回滚证据 ev-数字",
+      "release_ready": true,
+      "pattern": "(?m)^\\s*-\\s*(rollback_evidence|rollback-evidence)\\s*[:：]\\s*ev-[0-9]+\\s*$"
+    },
+    {
+      "id": "rollback-health-evidence",
+      "text": "release-ready 必须绑定回滚健康证据 ev-数字",
+      "release_ready": true,
+      "pattern": "(?m)^\\s*-\\s*(rollback_health_evidence|rollback-health-evidence)\\s*[:：]\\s*ev-[0-9]+\\s*$"
+    }
+  ]
+}

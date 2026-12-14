@@ -1,0 +1,25 @@
+{
+  "skill": "to-tickets",
+  "checks": [
+    {
+      "id": "owner",
+      "text": "工单必须有 owner",
+      "pattern": "(?m)^\\s*-\\s*(owner|负责人)\\s*[:：]"
+    },
+    {
+      "id": "acceptance",
+      "text": "工单必须有验收口径",
+      "pattern": "(?m)^\\s*-\\s*(验收|acceptance|AC)\\s*[:：]"
+    },
+    {
+      "id": "scope",
+      "text": "必须写明改动范围",
+      "pattern": "(?m)^\\s*-\\s*(范围|scope|涉及文件)\\s*[:：]"
+    },
+    {
+      "id": "single_goal",
+      "text": "一单一个目标",
+      "pattern": "(?m)^\\s*-\\s*(目标|goal)\\s*[:：]"
+    }
+  ]
+}

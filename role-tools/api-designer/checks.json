@@ -1,0 +1,30 @@
+{
+  "skill": "api-designer",
+  "checks": [
+    {
+      "id": "types",
+      "text": "字段类型必须显式声明（- type: string）",
+      "pattern": "(?m)^\\s*-\\s*(type|类型)\\s*[:：]\\s*(string|integer|boolean|number|array|object)"
+    },
+    {
+      "id": "required",
+      "text": "必填字段必须显式标注（- required: true）",
+      "pattern": "(?m)^\\s*-\\s*(required|必填)\\s*[:：]"
+    },
+    {
+      "id": "errors",
+      "text": "错误码必须有定义（- error: 404）",
+      "pattern": "(?m)^\\s*-\\s*(error|错误码|response)\\s*[:：].*\\b[45]\\d{2}\\b"
+    },
+    {
+      "id": "idempotent",
+      "text": "幂等性必须说明（- idempotent: true）",
+      "pattern": "(?m)^\\s*-\\s*(idempotent|幂等)\\s*[:：]"
+    },
+    {
+      "id": "pii",
+      "text": "PII 处理必须声明（- pii: mask）",
+      "pattern": "(?m)^\\s*-\\s*(pii|PII|敏感|脱敏)\\s*[:：]"
+    }
+  ]
+}

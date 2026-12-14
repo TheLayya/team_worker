@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Local entry point for the production-project skill. No install, deploy or delete steps.
+set -euo pipefail
+if [[ ${1:-} != project && ${1:-} != signoff ]]; then
+  cd "$(dirname "$0")"
+fi
+case "${1:-help}" in
+  test|check)
+    python -X utf8 -B -m pytest -p no:cacheprovider tests -q
+    ;;
+  project)
+    if (( $# > 2 )); then echo '{"error":"usage: run project [directory]"}'; exit 2; fi
+    python -I -S -X utf8 -B "$(dirname "$0")/scripts/status.py" --project="${2:-.}"
+    ;;
+  signoff)
+    shift
+    python -I -S -X utf8 -B "$(dirname "$0")/scripts/customer_signoff.py" "$@"
+    ;;
+  dispatch)
+    python -X utf8 -B scripts/dispatch_check.py "${2:-}"
+    ;;
+  status)
+    python -X utf8 -B scripts/status.py
+    ;;
+  vitest)
+    shift
+    python -X utf8 -B scripts/pytest_vitest_json.py "$@"
+    ;;
+  audit)
+    python -X utf8 -B scripts/root_triage.py "${2:-.}" --markdown --json
+    ;;
+  help|--help|-h|"")
+    echo "run test|check    - package tests"
+    echo "run project [dir] - read-only project discovery (JSON; commands are suggestions)"
+    echo "run signoff <record.json> - offline signoff record check"
+    echo "run dispatch <brief|->   - dispatch brief precheck"
+    echo "run status        - this skill's own numbers"
+    echo "run vitest <args> - pytest result to Vitest JSON"
+    echo "run audit [dir]   - Markdown inventory (read-only JSON)"
+    ;;
+  *)
+    echo "unknown target: $1" >&2
+    echo "available: test check project signoff dispatch status vitest audit help" >&2
+    exit 2
+    ;;
+esac

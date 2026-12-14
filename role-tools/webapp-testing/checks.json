@@ -1,0 +1,25 @@
+{
+  "skill": "webapp-testing",
+  "checks": [
+    {
+      "id": "steps",
+      "text": "必须有可执行步骤",
+      "pattern": "(?m)^\\s*-\\s*(步骤|step)\\s*[:：]"
+    },
+    {
+      "id": "expected",
+      "text": "必须有期望结果",
+      "pattern": "(?m)^\\s*-\\s*(期望|expected|应该)\\s*[:：]"
+    },
+    {
+      "id": "uncovered",
+      "text": "必须标注未覆盖风险",
+      "pattern": "(?m)^\\s*-\\s*(未覆盖|uncovered|风险)\\s*[:：]"
+    },
+    {
+      "id": "repro",
+      "text": "必须可复现",
+      "pattern": "(?m)^\\s*-\\s*(复现|repro|环境)\\s*[:：]"
+    }
+  ]
+}

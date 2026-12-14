@@ -1,0 +1,25 @@
+{
+  "skill": "network-engineering",
+  "checks": [
+    {
+      "id": "addressing",
+      "text": "必须定义地址规划 (CIDR)",
+      "pattern": "(?m)^\\s*-\\s*(网段|CIDR|地址|addressing)\\s*[:：]"
+    },
+    {
+      "id": "routing",
+      "text": "必须定义路由方案",
+      "pattern": "(?m)^\\s*-\\s*(路由|routing|route|网关)\\s*[:：]"
+    },
+    {
+      "id": "redundancy",
+      "text": "必须定义冗余设计",
+      "pattern": "(?m)^\\s*-\\s*(冗余|redundancy|双活|主备)\\s*[:：]"
+    },
+    {
+      "id": "rollback",
+      "text": "必须定义回滚路径",
+      "pattern": "(?m)^\\s*-\\s*(回滚|rollback|恢复)\\s*[:：]"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.acceptance/
+acceptance-report.json
+# Local QA scratch, never part of the published tree
+qa-scratch/
+# IDE / OS cruft
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
