@@ -1,77 +1,143 @@
 # Team Worker
 
-> 给订单页加个「只看待付款」。我在第 2 页勾选后，要回到第 1 页；搜“台灯”再刷新，筛选和搜索词都别丢。做好后告诉我怎么试、还有什么没验。
+面向 AI 编程助手的工程交付 Skill：让需求从调研、实现、验证到复盘都可复现，适合单人开发与多 Agent 协作。
 
-**怎么知道做对了？** 假设有 3 笔待付款订单，只有 1 笔包含台灯。刷新后，勾选框仍选中，搜索框里还有“台灯”，列表和总数都应该是 1 笔。只保留了勾选框，列表却又显示 3 笔，就没做对。
+*An engineering delivery skill for AI coding agents — research before coding, isolate edits, verify real user paths, and improve from real tickets.*
 
-Team Worker 是给编程助手用的开发指南。一个人可以用它接手项目、改功能、修 bug；团队可以用它约定怎么验收、怎么带新人，再看上次的教训在下一单有没有用。仓库叫 `team_worker`，调用时用 Skill 名 **`production-project`**。它不依赖 Orca，也不是自动接单或定时运行的服务。
+[安装与触发](#30-秒安装与触发) · 打开你的项目，试问：“用 production-project 找到测试入口，先别改代码。”
 
-## 先试一次，不用安装
+| AI 常见翻车点 | 加载 `production-project` 后如何避免 |
+| --- | --- |
+| 不看现有代码和生态，直接从零造轮子 | **先查复用，不重复造轮子**：动手前先核对现有仓库、已装工具和成熟开源方案，只补最小缺口 |
+| 多 Agent 或多人并行改同一文件，互相覆盖 | **提前检查哪些文件会改重**：开工前在协作卡声明各自写入路径，用脚本预检文件范围冲突 |
+| 只改代码或只过单测就宣称“做好了” | **按真实用户操作验证**：从用户入口跑通主流程和异常边界，交付时附启动方式、实测结果与未测项 |
+| 踩过的坑口头总结完，下周原样重演 | **独立复核与周复盘**：请另一人在同一版本复测，每周按真实工单沉淀下一次能直接检查的动作 |
 
-本仓不附带订单应用。先自己想一想下面这道题，或把 [SKILL.md](SKILL.md) 的内容和这段话一起发给编程助手：
+## 核心工作流
 
-```text
-请按 production-project 只分析下面的例子，不改文件、不安装、不运行项目。
-订单每页 4 笔。我从旧书签打开待付款第 2 页，请求成功，返回 items=[]、total=3。
-这时该显示“没有匹配订单”吗？下一步怎么查？如果 total=0 或请求失败呢？
-请分别写出页面行为和判断依据，不要把推演当作实测。
+**单人开发**和**多 Agent / 多人团队**都能用这套流程：单人开发走完调研、实现与自测闭环，团队协作在此基础上叠加不重叠分工、独立复核与周复盘：
+
+1. **先调研复用**：先读目标项目入口、依赖配置与已有实现，核对成熟库或现成能力，确定最小改动边界。
+2. **明确验收与不重叠分工**：先用具体输入和可观察结果定义“怎么算做好”；需要并行时写清每人只改哪些文件，并先约定接口与状态契约。
+3. **真实路径实现与验证**：沿着真实用户入口完成改动，跑通正常路径和常见边界（刷新持久化、空态、分页重置、接口失败重试等），记录实跑命令与结果。
+4. **独立复核与带教（团队协作）**：由未参与改动的另一人在同一版本重跑关键场景；发现遗漏时先由经办人定位原因、带教者补齐盲区，修复后按最终版本重验。
+5. **按真实工单周复盘**：每周挑选有代表性的返工或成功拦截，提炼 1–3 条真正改变下次做法的检查项，带进下一单验证是否有效。
+
+> **单人自测 vs. 团队独立复核**：单人使用时，由同一个助手按顺序走完“调研 → 实现 → 自测 → 交付说明”即可，并将验证结论如实标为**自测**；多人或多 Agent 协作时，再由未参与改动的另一人做**独立复核**，无需额外编排平台。
+
+## 30 秒安装与触发
+
+仓库名为 `team_worker`，里面提供的 Agent Skill 名为 **`production-project`**（见 [SKILL.md](SKILL.md) 头部 `name: production-project`），建议克隆时直接使用目录名 `production-project`。
+
+### 选择你的宿主
+
+- **Claude Code**（全局生效或仅对当前项目生效二选一）：
+
+```bash
+# 全局生效
+git clone https://github.com/TheLayya/team_worker.git ~/.claude/skills/production-project
+# 或先进入你的目标项目根目录（仅对当前项目生效）：
+git clone https://github.com/TheLayya/team_worker.git .claude/skills/production-project
 ```
 
-**对照答案**：3 笔只够 1 页，应保留筛选并重查第 1 页。只有查询成功且总数为 0 才显示无匹配；请求失败应提示错误，允许按原条件重试。把三种情况都显示为空列表，就是漏判。答对只说明这次分析符合预期，不能证明页面已经可用。
+- **支持 `.agents/skills/` 的助手**（如 Codex、Cursor、Antigravity 等支持该标准目录的宿主）：
 
-## 在自己的项目里用
-
-在业务项目之外打开终端，选一个**没有 `production-project` 子目录**的位置。下面两行需要 Git；克隆成功后再进入目录。若已有同名目录，换个位置，不要覆盖。
-
-```sh
-git clone https://github.com/TheLayya/team_worker.git production-project
-cd production-project
+```bash
+# 先进入你的目标项目根目录（仅对当前项目生效）：
+git clone https://github.com/TheLayya/team_worker.git .agents/skills/production-project
+# 或安装到用户级目录（全局生效）：
+git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/production-project
 ```
 
-现在所在的是 **Skill 根目录**，打开 [SKILL.md](SKILL.md)，确认文件头有 `name: production-project`。
+> 部分工具或版本也使用各自技能目录（如 `.cursor/skills/`、`~/.codex/skills/`），按所用宿主的 Skills 目录放置并确认能发现 `production-project` 即可。
 
-- **助手支持 Agent Skills**：按宿主说明添加整个 `production-project` 目录，保留目录名。刷新技能列表或新开会话，选择 `production-project`。克隆本身不会替你注册技能。
-- **助手不支持 Skill**：把 `SKILL.md` 附给助手，或让它读取下载的文件。没有助手也可照着[协作卡](templates/dispatch-brief.md)分工、验收。卡里的应用路径和命令是示例，需换成自己项目的。
+- **不支持 Skill 的助手**：无需配置技能目录，直接把 [SKILL.md](SKILL.md) 附进对话，或让助手读取本地下载的 `SKILL.md` 文件即可。
 
-**确认读到的是哪一份**：在新会话中问：“请只读本次使用的 `production-project` 正文。旧联调笔记里哪句话被替代了？给出小节标题和文件来源，没读到就直说。” 对照本地 `SKILL.md` 搜索“旧联调笔记”，再核对宿主的文件读取记录或附件。只看到技能名或答对一道题，不能证明自动加载了这一版，更不代表项目已通过验收。
+安装完成后，在助手里打开**你的目标业务项目**（不要把 Skill 目录当作项目目录），直接用自然语言触发即可。
 
-开始开发时，在助手里打开**要修改的项目**，不要把 Skill 目录当作应用目录。有订单页的话，直接发开头那条需求。让助手先查现有实现，能复用就不重写。交付时请它给出启动位置、操作步骤、本版实际结果和未测项。
+### 4 句可直接复制的日常触发示例
 
-## 可选：在本地检查分工
+- **新需求**：
+  > 用 production-project 给当前项目的任务列表页加上“按状态筛选”和关键词搜索，刷新页面后条件不丢，做完告诉我怎么启动和验收。
+- **修 bug**：
+  > 用 production-project 修复登录过期后接口返回 401 时页面白屏的问题：先复现，补一条回归测试，再把复现和修复后的结果发我。
+- **只调研不动代码**：
+  > 用 production-project 先调研这个仓库怎么接入 CSV 导出，比较现有依赖和成熟库方案，给出推荐与最小改动范围，先别改代码。
+- **周复盘**：
+  > 用 production-project 复盘我附上的本周工单和复核记录，提炼 1 条最值得改的流程动作并给出下一单的检查条件，不修改项目代码。
 
-读指南、做上面的题都不需要 Python。要试随包工具，建议用 Python 3.12。在刚才的 **Skill 根目录**执行以下命令（若解释器叫 `python3`，替换开头的 `python`）：
+## 效果对比
 
-```sh
+以一个常见需求为例：**给现有任务列表页加“状态筛选”，并修复切换筛选后分页没有回到第 1 页的问题**。
+
+| 维度 | 普通助手直接改 | 使用 `production-project` 交付 |
+| --- | --- | --- |
+| 改动前 | 直接新建前端本地过滤逻辑，忽略现有分页接口 | 先读列表页组件、路由和 `/api/tasks` 接口，直接复用后端筛选与 URL 查询参数 |
+| 验证方式 | 只确认按钮能点、代码编译通过 | 实跑“选状态 → 切回第 1 页 → 刷新保留筛选 → 无数据空态 → 接口 500 提示并重试” |
+| 交付输出 | “已完成状态筛选和分页修复” | 给出改动文件、本地启动与试用步骤、实跑命令与输出，以及明确标出的未测项（如移动端窄屏待验） |
+
+## 仓库里有什么
+
+本仓库共 49 个文件，包含核心文件、6 个可选工具脚本、10 个岗位校验器以及随包测试（`tests/`）。
+
+### 核心文件
+
+- [SKILL.md](SKILL.md) — `production-project` 主技能正文，覆盖调研复用、开发实现、多人协作、验证交付与周复盘。
+- [templates/dispatch-brief.md](templates/dispatch-brief.md) — 本地团队协作卡模板，用于约定目标、写入范围、接口契约与验收口径。
+- [run](run) / [run.cmd](run.cmd) — Bash 与 Windows PowerShell 的本地快捷入口（查看子命令：`bash run help` 或 `.\run.cmd help`）。
+
+### 6 个可选随包脚本（`scripts/`）
+
+使用 Skill 本身无需 Python；核心脚本仅用 Python 3.12 标准库，运行测试和生成 Vitest JSON 需安装 `pytest`。
+
+| 脚本 | 用途 | 快捷入口 / 常用参数 |
+| --- | --- | --- |
+| [scripts/status.py](scripts/status.py) | 只读探测陌生项目结构、入口与建议命令，或查看本 Skill 状态 | `run project [dir]`、`run status` |
+| [scripts/dispatch_check.py](scripts/dispatch_check.py) | 预检协作卡的写入路径是否重叠，或核对派单必填字段 | 必填字段：`run dispatch <brief\|->`；写入冲突：直调 `scripts/dispatch_check.py --scopes <文件>`（见下方自检 1） |
+| [scripts/root_triage.py](scripts/root_triage.py) | 接手项目时只读盘点目录结构与 Markdown 文档分布 | `run audit [dir]` |
+| [scripts/team_review.py](scripts/team_review.py) | 校验并汇总周度 / 月度复盘 JSON 记录，支持输出模板 | `--input <file>`、`--dir <dir> --summary`、`--template` |
+| [scripts/customer_signoff.py](scripts/customer_signoff.py) | 离线检查签收记录 JSON 的字段完整性 | `python -I -S -X utf8 -B scripts/customer_signoff.py <record.json>`（Bash 亦可用 `bash run signoff <record.json>`，Windows 请直调脚本） |
+| [scripts/pytest_vitest_json.py](scripts/pytest_vitest_json.py) | 将 `pytest` 结果转换为 Vitest JSON 格式（默认生成 `.acceptance/pytest-report.json`） | `python -X utf8 -B -m pytest -p no:cacheprovider -p scripts.pytest_vitest_json tests -q` |
+
+### 10 个岗位校验器（`role-tools/`）
+
+每个目录包含第一方 Python 校验脚本与中文说明（多数附 `checks.json` 判据，详见 [role-tools/README.md](role-tools/README.md)）：
+
+| 目录 | 校验器 | 检查重点 |
+| --- | --- | --- |
+| `api-designer` | `contract_lint.py` | 类型、必填、错误码、幂等、PII |
+| `architecture-decision-records` | `adr_validator.py` | 文件名、章节、状态 |
+| `building-accessible-ui` | `a11y_lint.py` | 对比度、标签、键盘、焦点 |
+| `devops-rollout-plan` | `rollout_lint.py` | 灰度、指标、触发、责任人、发布/回滚 |
+| `evidence-review` | `evidence_lint.py` | 命令、回显、声称、局限 |
+| `impeccable` | `ui_review.py` | 对比度、焦点、间距、文案 |
+| `network-engineering` | `net_plan_lint.py` | 地址、路由、冗余、回滚 |
+| `to-tickets` | `ticket_splitter.py` | 负责人、验收、范围、目标 |
+| `usage-billing-review` | `billing_lint.py` | 计量、单位、边界、免费额度 |
+| `webapp-testing` | `web_test_plan.py` | 步骤、预期、未覆盖、复现 |
+
+参数边界：`architecture-decision-records/adr_validator.py` 仅接受目录路径，其余 9 个校验器支持单文件或目录。下方命令中尖括号 `<...>` 为占位符，实际使用时请替换为对应路径：
+
+```bash
+# 通用写法（退出码 0 = 全部合格，1 = 存在未通过项或目标缺失）
+python -X utf8 -B role-tools/<role>/<validator>.py <目标文件或目录> --json
+
+# 可直接复制运行的示例：查看接口契约校验器用法（退出码 0）
+python -X utf8 -B role-tools/api-designer/contract_lint.py --help
+```
+
+> 对不含对应判据字段的文档（例如仓内的 `templates/dispatch-brief.md`）运行时，校验器会如实返回 `verdict: "needs_fix"`（退出码 `1`）并在 JSON 中列出缺失项。
+
+## 本地自检与说明
+
+在仓库根目录可直接运行以下两条命令验证随包工具与测试（若系统命令为 `python3`，替换开头的 `python`）：
+
+```bash
+# 1. 写入范围冲突检查（仅需 Python 标准库，只读）
 python -I -S -X utf8 -B scripts/dispatch_check.py --scopes templates/dispatch-brief.md
+
+# 2. 运行全量随包测试（需已安装 pytest；也可用 bash run test 或 .\run.cmd test）
+python -X utf8 -B -m pytest -p no:cacheprovider tests -q
 ```
 
-看到 `写集检查合格：owners=3` 且退出码为 `0`，表示示例中前端、后端、验收三方声明的写入路径没有重叠。若出现 `write-scope` 冲突，检查是否有人同时认领了同一文件或其父目录。这个检查只读协作卡，使用 Python 标准库，不联网、不写文件、不锁定路径，也不运行订单应用。
-
-其他工具也从 Skill 根目录使用：
-
-- **查看命令**：Bash 用 `bash run help`，Windows PowerShell 用 `.\run.cmd help`。执行脚本的快捷命令需要 `python` 在命令搜索路径中。
-- **复盘和文档检查**：[复盘脚本](scripts/team_review.py)可校验、汇总已有记录；[岗位校验器](role-tools/README.md)只附工具、判据与说明，不含完整岗位方法。格式合格不等于证据真实。
-- **维护者自测**：另需安装 `pytest`，执行 `python -X utf8 -B -m pytest -p no:cacheprovider tests -q`。这会运行随包测试并创建临时文件，不是上面的只读检查。验收业务功能仍需按目标项目的说明准备环境、打开页面实测。
-
-## 从第一次交付到下一单
-
-下面是一个带教示例，不是实测报告。
-
-1. **接单**：先看上一单的原始反馈。假设上次漏了操作顺序，这次就在[协作卡](templates/dispatch-brief.md)里写明两条路径：先勾选再搜“台灯”；清空条件后，先输入“台灯”，不按回车直接勾选。两条都应只剩同一笔，刷新后仍是这一笔。
-2. **首交**：开发者只验了第一条。复核者在同一版本走第二条，看到 3 笔，发现请求里缺了搜索词。原单已经点名第二条路径；复核者新发现的是具体故障。另一名测试者在自己的环境用同一版重现了故障，这是独立复现，不是再次发现。
-3. **带教**：让开发者先解释哪一步可能丢了输入、打算看什么，再由带教者补充遗漏。修复后两条都要重跑。提醒后补跑第二条叫**补测**，不能改写成首交就验过。自选的慢响应反例另记，不能顶替约定项。
-4. **换一单验证**：下一次做商品页「只看有货」时，让开发者自己设计操作顺序。看他能否在提示前就检查“输入商品名、不按回车、直接勾选”，并在首交证明请求带上两个条件，列表里只有名称匹配且有货的商品。由没参与修改的人在同一版独立重跑。只有自己跑过就写“自测”；没有合适的新任务就写“待验证”，不等于能力差。
-
-## 每周复盘：复制这段提示
-
-把允许分享的工单、首交记录、提示和复核结果脱敏后附上，手动发送。安装 Skill 不会创建定时任务。
-
-```text
-请按 production-project 复盘我附的真实任务。先看上周行动，再选本周一次返工或成功拦截。
-对照接单时已有的材料、首交和返修，逐项列出约定操作、预期、本版实测和缺项。
-谁先发现了什么？谁独立复现了已知问题？谁另想了反例？哪些是提示后的补测？
-标出原始依据。先后不清写未知，缺本人说明写待本人回执，不代写反思。
-先排除需求变化、环境限制和交接遗漏。只选一条值得改的做法，给出可贴回原任务的行动：
-谁在下一笔不同任务中做什么，首交怎样算通过，谁独立复验，何时回看？
-没有新样本就标待验证，不给人打分。只输出建议，不修改项目或安排定时任务。
-```
+本仓库全部内容为纯本地第一方文件，不依赖外部云服务，也不会自动修改远端仓库或创建后台定时任务。
