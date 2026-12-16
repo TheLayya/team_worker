@@ -78,7 +78,7 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 
 ## 仓库里有什么
 
-本仓库共 49 个文件，包含核心文件、6 个可选工具脚本、10 个岗位校验器以及随包测试（`tests/`）。
+本仓库共 52 个文件，包含核心文件、7 个可选工具脚本、10 个岗位校验器、可选的工程红线 Hook（`hooks/`）以及随包测试（`tests/`）。
 
 ### 核心文件
 
@@ -86,7 +86,7 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 - [templates/dispatch-brief.md](templates/dispatch-brief.md) — 本地团队协作卡模板，用于约定目标、写入范围、接口契约与验收口径。
 - [run](run) / [run.cmd](run.cmd) — Bash 与 Windows PowerShell 的本地快捷入口（查看子命令：`bash run help` 或 `.\run.cmd help`）。
 
-### 6 个可选随包脚本（`scripts/`）
+### 7 个可选随包脚本（`scripts/`）
 
 使用 Skill 本身无需 Python；核心脚本仅用 Python 3.12 标准库，运行测试和生成 Vitest JSON 需安装 `pytest`。
 
@@ -98,6 +98,20 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 | [scripts/team_review.py](scripts/team_review.py) | 校验并汇总周度 / 月度复盘 JSON 记录，支持输出模板 | `--input <file>`、`--dir <dir> --summary`、`--template` |
 | [scripts/customer_signoff.py](scripts/customer_signoff.py) | 离线检查签收记录 JSON 的字段完整性 | `python -I -S -X utf8 -B scripts/customer_signoff.py <record.json>`（Bash 亦可用 `bash run signoff <record.json>`，Windows 请直调脚本） |
 | [scripts/pytest_vitest_json.py](scripts/pytest_vitest_json.py) | 将 `pytest` 结果转换为 Vitest JSON 格式（默认生成 `.acceptance/pytest-report.json`） | `python -X utf8 -B -m pytest -p no:cacheprovider -p scripts.pytest_vitest_json tests -q` |
+| [scripts/install_hooks.py](scripts/install_hooks.py) | 为 Claude Code、Codex、Antigravity 安装 / 检查 / 卸载可选的工程红线 Hook | `python scripts/install_hooks.py --apply` / `--check` / `--uninstall`；`TEAM_GUARD=off` 旁路 |
+
+### 可选：工程红线 Hook（`hooks/`）
+
+`hooks/team_guard.py` 与 `scripts/install_hooks.py` 可选启用，为 Claude Code、Codex、Antigravity 提供统一的 PreToolUse 拦截与会话注入（拦住形式审计命令、Bot 家目录草稿与套娃派单）。安装器只在检测到的宿主上生成 wrapper，不改动既有用户 Hook：
+
+```sh
+python scripts/install_hooks.py --apply      # 生成 wrapper 并挂载
+python scripts/install_hooks.py --check      # 只读核对是否就绪
+python scripts/install_hooks.py --uninstall  # 卸下 team-guard，保留用户 Hook
+TEAM_GUARD=off <命令>                        # 临时旁路本次拦截
+```
+
+`--home`、`--os windows|posix`、`--hosts` 可覆盖默认行为；随包测试在临时目录自建 wrapper，不触碰真实宿主配置。
 
 ### 10 个岗位校验器（`role-tools/`）
 

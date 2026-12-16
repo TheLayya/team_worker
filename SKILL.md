@@ -151,6 +151,20 @@ Windows PowerShell 用 `& '<Skill绝对路径>\run.cmd' project [项目目录]`�
 - `pytest_vitest_json.py`：将 pytest 结果转换为 Vitest 格式。
 - `customer_signoff.py`：离线检查签收记录格式，不验证身份。
 - `team_review.py`：周评审，月度汇总；支持单记录校验、目录汇总和不可直接通过的模板。
+- `install_hooks.py`：跨平台安装/检查/卸载 team-guard Hook，按检测到的宿主生成 wrapper；`TEAM_GUARD=off` 旁路。
 - `run` / `run.cmd`：本地入口；`run test` 跑随包测试，`run project` 只读定位项目。
 
-公开发行快照不附内部安装、知识库、CI 与宿主拦截脚本；包内自检用随包测试与 `quick_validate`。
+公开发行快照不附内部安装、知识库与 CI 脚本；工程红线 Hook 见 `hooks/`，包内自检用随包测试与 `quick_validate`。
+
+## team-guard 工程红线 Hook（可选）
+
+`hooks/team_guard.py` 与 `scripts/install_hooks.py` 为 Claude Code、Codex、Antigravity 提供统一的 PreToolUse 拦截与会话注入，安装器只在检测到的宿主上生成 wrapper，不改动既有用户 Hook：
+
+```sh
+python scripts/install_hooks.py --apply
+python scripts/install_hooks.py --check
+python scripts/install_hooks.py --uninstall
+TEAM_GUARD=off <命令>
+```
+
+`--home`、`--os windows|posix`、`--hosts` 可覆盖默认行为；随包测试在临时目录自建 wrapper，不触碰真实宿主配置。
