@@ -19,6 +19,14 @@ SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d
 GBK_MOJIBAKE_RE = re.compile(
     r"(?:锛[氱氳紝€Œ锛]|銆[傦€]|鐨[勨殑勪€]|鏄[€]|涓[嶅€]|鍙[€]|璇[达疯€]|鎴[戠戝€]|浠[ュ€]|鏈[€]|闇[€]|閲[嶅€])"
 )
+ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
+ALLOW_SKIP_MARK = "team-guard: allow-skip"
+TEST_SKIP_RE = re.compile(
+    r"(?:@pytest\.mark\.skip\b(?!if)|pytest\.skip\s*\(|@unittest\.skip\b(?!If|Unless)|"
+    r"self\.skipTest\s*\(|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|"
+    r"\bt\.Skip(?:f|Now)?\s*\(|#\[ignore\b)"
+)
+TS_NOCHECK_RE = re.compile(r"//\s*@ts-nocheck\b")
 TEXT_EXTS = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
     ".md", ".json", ".toml", ".yaml", ".yml", ".css", ".scss", ".html", ".sh", ".sql", ".vue", ".svelte",
@@ -70,19 +78,31 @@ def _collect_changed_files(root: pathlib.Path, base_ref: str | None) -> list[str
     return files
 
 
-def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
-    if "\ufffd" in text:
-        return f"{rel}: U+FFFD replacement character in {scope}"
-    if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", text):
-        return f"{rel}: CJK-adjacent ??? mojibake in {scope}"
-    if GBK_MOJIBAKE_RE.search(text):
-        return f"{rel}: UTF-8-to-GBK double-encoding mojibake in {scope}"
+def _check_bytes_bom(raw: bytes) -> str | None:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "contains UTF-8 BOM (\\xef\\xbb\\xbf)"
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "contains UTF-16 BOM"
     return None
 
 
-def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str]]:
+def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
+    for line in text.splitlines():
+        if ALLOW_MOJIBAKE_MARK in line:
+            continue
+        if "\ufffd" in line:
+            return f"{rel}: U+FFFD replacement character in {scope}"
+        if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", line):
+            return f"{rel}: CJK-adjacent ??? mojibake in {scope}"
+        if GBK_MOJIBAKE_RE.search(line):
+            return f"{rel}: UTF-8-to-GBK double-encoding mojibake in {scope}"
+    return None
+
+
+def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str], list[str]]:
     mojibake_errs: list[str] = []
     conflict_errs: list[str] = []
+    integrity_errs: list[str] = []
     specs = [["diff", "--cached", "-U0"], ["diff", "-U0"]]
     if base_ref:
         specs.insert(0, ["diff", "-U0", f"{base_ref}...HEAD"])
@@ -103,12 +123,16 @@ def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[l
             if re.match(r"^(?:<{7}(?:\s|$)|={7}$|>{7}(?:\s|$))", added):
                 conflict_errs.append(f"{cur_file}: conflict marker found")
                 continue
-            is_test = _is_test_relpath(cur_file.lower())
-            if not is_test:
-                issue = _find_mojibake_issue(added, cur_file, "added diff")
-                if issue:
-                    mojibake_errs.append(issue)
-    return mojibake_errs, conflict_errs
+            issue = _find_mojibake_issue(added, cur_file, "added diff")
+            if issue:
+                mojibake_errs.append(issue)
+            cur_norm = cur_file.replace("\\", "/").lower()
+            if ALLOW_SKIP_MARK not in added:
+                if _is_test_relpath(cur_norm) and TEST_SKIP_RE.search(added):
+                    integrity_errs.append(f"{cur_file}: added test skip/ignore marker without {ALLOW_SKIP_MARK}")
+                elif cur_norm.endswith((".ts", ".tsx")) and TS_NOCHECK_RE.search(added):
+                    integrity_errs.append(f"{cur_file}: added @ts-nocheck without {ALLOW_SKIP_MARK}")
+    return mojibake_errs, conflict_errs, integrity_errs
 
 
 def _find_local_bin(root: pathlib.Path, name: str) -> str | None:
@@ -136,23 +160,26 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
 
     checks: dict[str, dict] = {}
 
-    # 1. UTF-8 & mojibake (diff added lines + untracked text files + strict UTF-8 decode)
-    moj_errs, conf_errs = _check_diff_added_lines(repo_root, base_ref)
+    # 1. UTF-8, BOM & mojibake (all changed text & test files + diff added lines)
+    moj_errs, conf_errs, integ_errs = _check_diff_added_lines(repo_root, base_ref)
     for rel in changed:
         fpath = repo_root / rel
         if not fpath.is_file() or fpath.stat().st_size > 500_000:
             continue
         if fpath.suffix.lower() in TEXT_EXTS:
+            raw_bytes = fpath.read_bytes()
+            bom_err = _check_bytes_bom(raw_bytes)
+            if bom_err:
+                moj_errs.append(f"{rel}: {bom_err}")
+                continue
             try:
-                raw_text = fpath.read_bytes().decode("utf-8")
+                raw_text = raw_bytes.decode("utf-8")
             except UnicodeDecodeError as exc:
                 moj_errs.append(f"{rel}: invalid UTF-8 ({exc.reason})")
                 continue
-            # Also scan untracked/new text files not yet in git diff
-            if not _is_test_relpath(rel.lower()):
-                issue = _find_mojibake_issue(raw_text, rel, "file content")
-                if issue:
-                    moj_errs.append(issue)
+            issue = _find_mojibake_issue(raw_text, rel, "file content")
+            if issue:
+                moj_errs.append(issue)
     moj_errs = list(dict.fromkeys(moj_errs))
     checks["utf8_and_mojibake"] = {"status": "failed" if moj_errs else "passed", "errors": moj_errs}
 
@@ -166,10 +193,12 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
     conf_errs = list(dict.fromkeys(conf_errs))
     checks["conflicts_and_whitespace"] = {"status": "failed" if conf_errs else "passed", "errors": conf_errs}
 
-    # 3. Language compile / fast lint
+    # 3. Language compile / fast lint (+ JSON syntax + local oxlint)
     lang_errs: list[str] = []
     lang_notes: list[str] = []
     py_files = [repo_root / r for r in changed if r.lower().endswith(".py") and (repo_root / r).is_file()]
+    json_files = [repo_root / r for r in changed if r.lower().endswith(".json") and (repo_root / r).is_file()]
+    js_ts_files = [repo_root / r for r in changed if r.lower().endswith((".ts", ".tsx", ".js", ".jsx")) and (repo_root / r).is_file()]
     go_changed = any(r.lower().endswith(".go") for r in changed)
     ts_changed = any(r.lower().endswith((".ts", ".tsx")) for r in changed)
 
@@ -182,6 +211,17 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
             compile(src, rel, "exec")
         except SyntaxError as exc:
             lang_errs.append(f"{rel}:{exc.lineno}: Python SyntaxError ({exc.msg})")
+        except UnicodeDecodeError:
+            pass
+
+    for j_p in json_files:
+        if j_p.stat().st_size > 500_000:
+            continue
+        rel = str(j_p.relative_to(repo_root)).replace("\\", "/")
+        try:
+            json.loads(j_p.read_bytes().decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            lang_errs.append(f"{rel}:{exc.lineno}: invalid JSON ({exc.msg})")
         except UnicodeDecodeError:
             pass
 
@@ -200,6 +240,20 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
             lang_errs.extend(ln.strip() for ln in rr.stdout.splitlines()[:5] if ln.strip())
     elif py_files:
         lang_notes.append("ruff check skipped (no tool or ruff config)")
+
+    oxlint_bin = _find_local_bin(repo_root, "oxlint")
+    if oxlint_bin and js_ts_files:
+        ol = subprocess.run(
+            [oxlint_bin, *[str(p) for p in js_ts_files]],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20.0,
+        )
+        if ol.returncode != 0:
+            lang_errs.extend(ln.strip() for ln in (ol.stdout or ol.stderr).splitlines()[:5] if ln.strip())
 
     if go_changed:
         go_bin = shutil.which("go")
@@ -241,7 +295,7 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
         else:
             lang_notes.append("tsc --noEmit skipped (tsc or tsconfig.json absent)")
 
-    lang_status = "failed" if lang_errs else ("passed" if (py_files or go_changed or ts_changed) else "skipped")
+    lang_status = "failed" if lang_errs else ("passed" if (py_files or json_files or go_changed or js_ts_files) else "skipped")
     checks["compile_and_lint"] = {"status": lang_status, "errors": lang_errs, "notes": lang_notes}
 
     # 4. Frontend bundle sync check
@@ -277,6 +331,10 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
         ):
             clutter_errs.append(f"{r}: forbidden audit artifact / process report")
     checks["audit_artifacts"] = {"status": "failed" if clutter_errs else "passed", "errors": clutter_errs}
+
+    # 6. Anti-reward-hacking test integrity check (no unannotated new test skips / @ts-nocheck)
+    integ_errs = list(dict.fromkeys(integ_errs))
+    checks["test_integrity"] = {"status": "failed" if integ_errs else "passed", "errors": integ_errs}
 
     ok = all(v["status"] != "failed" for v in checks.values())
     return {

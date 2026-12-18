@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Unified PreToolUse, PostToolUse, and SessionStart/SubagentStart guard for Claude, Codex, and Antigravity."""
+"""Unified PreToolUse, PostToolUse, SessionStart/SubagentStart guard, and local telemetry CLI."""
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import pathlib
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 BOT_ROOT_WHITELIST = {"soul.md", "memory.md", "agents.md", "claude.md", "gemini.md", "readme.md"}
 WRITE_TOOLS = {
@@ -22,10 +24,27 @@ WRITE_TOOLS = {
 SKIP_DIRS = {
     ".git", "node_modules", "dist", "build", "out", "vendor",
     "venv", ".venv", "__pycache__", "coverage", ".next", "target",
-    "tests", "__tests__", "spec", "migrations", ".pytest_cache", ".ruff_cache",
+    ".pytest_cache", ".ruff_cache",
 }
+CODEMAP_SKIP_DIRS = SKIP_DIRS | {"tests", "__tests__", "spec", "migrations"}
 SRC_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs"}
 TEXT_CHECK_EXTS = SRC_EXTS | {".md", ".json", ".toml", ".yaml", ".yml", ".css", ".scss", ".html", ".sh", ".sql", ".vue", ".svelte"}
+PS_WRITE_EXTS_PAT = "|".join(re.escape(e.lstrip(".")) for e in sorted(TEXT_CHECK_EXTS | {".mjs", ".cjs"}))
+PS_FILE_WRITE_RE = re.compile(
+    r"(?:^|[;&|\n]|&&|\|\|)\s*(?:&\s+)?(?P<cmdlet>Set-Content|Out-File|Add-Content)\b(?P<tail>[^\n;&|]*)",
+    re.I,
+)
+PS_TARGET_EXT_RE = re.compile(rf"\.(?:{PS_WRITE_EXTS_PAT})(?:['\"\s;|&)>]|$)", re.I)
+
+ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
+ALLOW_SKIP_MARK = "team-guard: allow-skip"
+TEST_SKIP_RE = re.compile(
+    r"(?:@pytest\.mark\.skip\b(?!if)|pytest\.skip\s*\(|@unittest\.skip\b(?!If|Unless)|"
+    r"self\.skipTest\s*\(|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|"
+    r"\bt\.Skip(?:f|Now)?\s*\(|#\[ignore\b)"
+)
+TS_NOCHECK_RE = re.compile(r"//\s*@ts-nocheck\b")
+
 SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$", re.I)
 DEF_RE = re.compile(
     r"^(?:"
@@ -42,10 +61,10 @@ UNIVERSAL_INJECTION = (
     "1. 直接在目标工作区改代码并跑项目原生测试（pytest / go test / npm test / playwright），"
     "严禁生成 SHA256SUMS、docs/reports/、evidence/ 过程报告或跑 dispatch_check / evidence_lint；\n"
     "2. 先查复用，按职责拆深模块与窄接口（不按行数硬拆，不造纯透传 helper，有两个真实实现或外部边界才建接缝），提交前自简化 Diff；\n"
-    "3. git commit 已启用机检硬闸门（阻断语法/冲突/UTF-8乱码/前端静态产物过期）；"
-    "代码改动过 1 轮独立 Diff 评审后由作者本人直接合主并清工作区，<=10 行明确修复就地补齐；\n"
-    "4. 涉及 UI 改动须真浏览器实点并附截图，发布/配置改动须跑真实公网烟测与包版本核对，数据切流必走停写与增量对账；"
-    "严禁绕过应用层直接裸写数据库加密或鉴权字段；排查先用 <=60s 只读查询再决定是否拉大文件；\n"
+    "3. git commit 已启用机检硬闸门（阻断语法/冲突/BOM/UTF-8与GBK乱码/新增测试skip/前端静态产物过期）与防 --no-verify/强推；"
+    "代码改动过 1 轮轻量 Diff/契约异构评审（评审禁重跑重型浏览器套件）后由作者本人直接合主并清工作区，<=10 行明确修复就地补齐；\n"
+    "4. UI 改动须在真浏览器同时点测桌面与移动端（390x844）弹窗/抽屉可见性与热更新新包生效，核心功能交工前必跑真实用户端到端链路，"
+    "多源或目标侧抓包确认前不甩锅外部防火墙；排查先用 <=60s 只读查询，优先复用本机缓存而非重装依赖；严禁绕过应用层直接裸写数据库加密或鉴权字段；\n"
     "5. 明显缺陷、已批准未接齐缺口与被替代的旧代码由团队自主清零（建新必拆旧），不推给客户排序。"
 )
 
@@ -250,13 +269,23 @@ GBK_MOJIBAKE_RE = re.compile(
 )
 
 
-def _check_text_mojibake(text: str, is_test_file: bool) -> str | None:
-    if not is_test_file:
-        if "\ufffd" in text:
+def _check_bytes_bom(raw: bytes) -> str | None:
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return "文件包含 UTF-8 BOM (\\xef\\xbb\\xbf)，请改写为无 BOM 纯 UTF-8"
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "文件包含 UTF-16 BOM，请改写为无 BOM 纯 UTF-8"
+    return None
+
+
+def _check_text_mojibake(text: str) -> str | None:
+    for line in text.splitlines():
+        if ALLOW_MOJIBAKE_MARK in line:
+            continue
+        if "\ufffd" in line:
             return "存在 UTF-8 替换乱码字符 (U+FFFD)"
-        if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", text):
+        if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", line):
             return "存在紧邻中文的连续 `???` 编码乱码"
-        if GBK_MOJIBAKE_RE.search(text):
+        if GBK_MOJIBAKE_RE.search(line):
             return "存在 UTF-8→GBK 双重编码乱码（请以纯 UTF-8 重写，勿用 GBK 管道/Set-Content）"
     return None
 
@@ -349,7 +378,7 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
 
     errors: list[str] = []
 
-    # 1. Inspect added lines in staged (+ unstaged if -a) diffs for conflict markers & UTF-8 mojibake
+    # 1. Inspect added lines in staged (+ unstaged if -a) diffs for conflicts, mojibake, and test-skip hacks
     patch_specs = [["diff", "--cached", "-U0"]]
     if use_all:
         patch_specs.append(["diff", "-U0"])
@@ -374,15 +403,21 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
             if re.match(r"^(?:<{7}(?:\s|$)|={7}$|>{7}(?:\s|$))", added):
                 errors.append(f"{cur_file}: Diff 新增行包含冲突标记")
                 continue
-            cur_norm = cur_file.replace("\\", "/").lower()
-            mojibake = _check_text_mojibake(added, _is_test_relpath(cur_norm))
+            mojibake = _check_text_mojibake(added)
             if mojibake:
                 errors.append(f"{cur_file}: {mojibake}")
+            cur_norm = cur_file.replace("\\", "/").lower()
+            if ALLOW_SKIP_MARK not in added:
+                if _is_test_relpath(cur_norm) and TEST_SKIP_RE.search(added):
+                    errors.append(f"{cur_file}: Diff 新增测试跳过/屏蔽标记 (skip/ignore)，请先修根因或标注 {ALLOW_SKIP_MARK}")
+                elif cur_norm.endswith((".ts", ".tsx")) and TS_NOCHECK_RE.search(added):
+                    errors.append(f"{cur_file}: Diff 新增 @ts-nocheck 屏蔽类型检查，请修复类型错误或标注 {ALLOW_SKIP_MARK}")
 
-    # 2. Python UTF-8 decode + in-process compile + optional ruff critical rules
+    # 2. Text BOM / UTF-8 decode + Python compile / JSON syntax + optional ruff critical rules
     py_paths: list[pathlib.Path] = []
     for rel in changed_files:
-        if not rel.lower().endswith(".py"):
+        ext = os.path.splitext(rel)[1].lower()
+        if ext not in TEXT_CHECK_EXTS:
             continue
         fpath = repo_root / rel
         raw_bytes: bytes | None = None
@@ -401,17 +436,27 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
                 continue
         if raw_bytes is None:
             continue
+        bom_err = _check_bytes_bom(raw_bytes)
+        if bom_err:
+            errors.append(f"{rel}: {bom_err}")
+            continue
         try:
             src = raw_bytes.decode("utf-8")
         except UnicodeDecodeError as exc:
             errors.append(f"{rel}: 非法 UTF-8 编码 ({exc.reason})")
             continue
-        try:
-            compile(src, rel, "exec")
-        except SyntaxError as exc:
-            errors.append(f"{rel}:{exc.lineno}: Python 语法错误 ({exc.msg})")
-        if fpath.is_file() and fpath.stat().st_size <= 500_000:
-            py_paths.append(fpath)
+        if ext == ".py":
+            try:
+                compile(src, rel, "exec")
+            except SyntaxError as exc:
+                errors.append(f"{rel}:{exc.lineno}: Python 语法错误 ({exc.msg})")
+            if fpath.is_file() and fpath.stat().st_size <= 500_000:
+                py_paths.append(fpath)
+        elif ext == ".json":
+            try:
+                json.loads(src)
+            except json.JSONDecodeError as exc:
+                errors.append(f"{rel}:{exc.lineno}: JSON 语法错误 ({exc.msg})")
 
     ruff_bin = shutil.which("ruff")
     has_ruff_cfg = any((repo_root / cfg).is_file() for cfg in ("pyproject.toml", "ruff.toml", ".ruff.toml"))
@@ -572,13 +617,75 @@ def _check_dirty_git_destructive(raw_cwd: str, cmd: str) -> str | None:
     return None
 
 
-def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
+def _check_powershell_file_write(cmd: str) -> tuple[str, str] | None:
+    for m in PS_FILE_WRITE_RE.finditer(cmd):
+        tail = m.group("tail") or ""
+        if re.search(r"(?:^|\s)(?:--help|-\?)(?:\s|$)", tail, re.I):
+            continue
+        if PS_TARGET_EXT_RE.search(tail):
+            return (
+                "ps_encoding_write",
+                "[TEAM-GUARD] 禁止用 PowerShell Set-Content / Out-File / Add-Content 写源码或文档"
+                "（易写入 GBK/UTF-16 乱码或 BOM）。请使用原生编辑工具，或用 python -X utf8 "
+                "以 encoding='utf-8', newline='\\n' 写出（临时旁路请设 TEAM_GUARD=off）。",
+            )
+    return None
+
+
+def _check_git_safety(raw_cwd: str, cmd: str) -> tuple[str, str] | None:
+    pat = re.compile(
+        r"(?:^|[;&|\n]|&&|\|\|)\s*(?:&\s+)?git\b"
+        r"(?P<opts>(?:\s+(?:-C\s+(?:\"[^\"]+\"|'[^']+'|\S+)|--git-dir=\S+|--work-tree=\S+|--no-optional-locks))*)"
+        r"\s+(?P<subcmd>commit|push)\b(?P<tail>[^\n;&|]*)",
+        re.I,
+    )
+    for m in pat.finditer(cmd):
+        subcmd = m.group("subcmd").lower()
+        tail = m.group("tail") or ""
+        if re.search(r"(?:^|\s)(?:--help|-h)(?:\s|$)", tail, re.I):
+            continue
+        unquoted = re.sub(r'"[^"]*"|\'[^\']*\'', " ", tail)
+        if subcmd == "commit":
+            if re.search(r"(?:^|\s)(?:--no-verify|-[A-Za-z]*n[A-Za-z]*)(?:\s|$)", unquoted):
+                return (
+                    "git_no_verify",
+                    "[TEAM-GUARD] 禁止使用 git commit --no-verify / -n 绕过质量门禁；"
+                    "请先修复拦截问题再提交（紧急旁路请设 TEAM_GUARD=off）。",
+                )
+        elif subcmd == "push":
+            has_lease = bool(re.search(r"--force-(?:with-lease|if-includes)(?:=\S+)?", unquoted))
+            no_lease = re.sub(r"--force-(?:with-lease|if-includes)(?:=\S+)?", "", unquoted)
+            if re.search(r"(?:^|\s)(?:--force|-[A-Za-z]*f[A-Za-z]*)(?:\s|$)", no_lease):
+                return (
+                    "git_force_push",
+                    "[TEAM-GUARD] 禁止 git push --force / -f 强推覆盖远端历史；"
+                    "特性分支请改用 --force-with-lease，主干严禁强推（紧急旁路请设 TEAM_GUARD=off）。",
+                )
+            if has_lease:
+                on_protected = bool(re.search(r"(?:^|\s|:)(?:refs/heads/)?(?:main|master)(?:\s|$|:)", unquoted))
+                if not on_protected:
+                    repo_dir = _resolve_git_repo_dir(raw_cwd, cmd, m.start(), m.group("opts") or "")
+                    try:
+                        br = _run_git(repo_dir, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=2.0)
+                        if br.returncode == 0 and br.stdout.decode("utf-8", errors="ignore").strip() in ("main", "master"):
+                            on_protected = True
+                    except Exception:
+                        pass
+                if on_protected:
+                    return (
+                        "git_force_push",
+                        "[TEAM-GUARD] 严禁对 main/master 主干分支执行强推（含 --force-with-lease）。",
+                    )
+    return None
+
+
+def _check_command(raw_cwd: str, cmd: str, config: dict) -> tuple[str, str] | None:
     if not cmd.strip():
         return None
 
     # 0. Mangled control characters inside orca CLI invocations (\a / \b from unescaped backslashes)
     if re.search(r"\borca\b", cmd, re.I) and ("\x07" in cmd or "\x08" in cmd):
-        return REASON_CTRL_CHAR
+        return "ctrl_char", REASON_CTRL_CHAR
 
     if _is_pure_search_cmd(cmd):
         return None
@@ -587,14 +694,14 @@ def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
     if _is_orca_engineer_cwd(raw_cwd, config):
         if re.search(r"\borca\s+orchestration\s+worker-start\b", cmd, re.I):
             if not re.search(r"--help\b", cmd, re.I):
-                return REASON_NESTING
+                return "worker_nesting", REASON_NESTING
 
     # 2. Controller Bot trying to push internal engineering order/tech-debt back to owner via Needs you
     bot_name, bot_root = _detect_orca_bot(raw_cwd)
     if bot_name and _is_controller_bot(bot_name, bot_root, config):
         if re.search(r"\borca\s+bot\s+item\s+set\b.*--status\s+needs-you\b", cmd, re.I | re.S):
             if re.search(r"(?:先修哪波|要不要修|合并顺序|用哪个分支|建哪个工作区|拆分方案)", cmd):
-                return REASON_CTRL_TECH_DEBT
+                return "ctrl_tech_debt", REASON_CTRL_TECH_DEBT
 
     # 3. Forbid raw SQL DB writes to encrypted secret/auth columns bypassing app code
     if (
@@ -602,7 +709,17 @@ def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
         and re.search(r"\b(?:update|insert)\b", cmd, re.I)
         and re.search(r"\b(?:secret_cipher|key_ciphertext|password_hash|encrypted_secret)\b", cmd, re.I)
     ):
-        return REASON_RAW_DB_SECRET
+        return "raw_db_secret", REASON_RAW_DB_SECRET
+
+    # 3b. Block PowerShell Set-Content / Out-File / Add-Content writing code/docs (GBK/BOM corruption)
+    ps_err = _check_powershell_file_write(cmd)
+    if ps_err:
+        return ps_err
+
+    # 3c. Block --no-verify commits and --force / main force-with-lease pushes
+    git_safe_err = _check_git_safety(raw_cwd, cmd)
+    if git_safe_err:
+        return git_safe_err
 
     # 4. Optional machine-local extra blocked command rules
     extra = config.get("extra_blocked_commands")
@@ -617,7 +734,7 @@ def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
                 continue
             try:
                 if re.search(pat, cmd, re.I):
-                    return reason
+                    return "extra_blocked", reason
             except re.error:
                 continue
 
@@ -631,31 +748,31 @@ def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
     if not (is_test_runner or is_skill_repo_test):
         if re.search(r"(?:^|[/\\\s'\"`])(?:evidence_lint|dispatch_check)\.py\b", cmd, re.I):
             if not re.search(r"--help\b", cmd, re.I):
-                return REASON_RITUAL
+                return "audit_ritual", REASON_RITUAL
         if re.search(r"(?:^|[;&|\s'\"`/\\])run(?:\.cmd)?['\"]?\s+dispatch\b", cmd, re.I):
-            return REASON_RITUAL
+            return "audit_ritual", REASON_RITUAL
 
     if re.search(
         r"(?:sha256sum|get-filehash|shasum).*(?:>|out-file|set-content).*?(?:sha256sums|diag_.*sums|manifest)",
         cmd,
         re.I | re.S,
     ):
-        return REASON_RITUAL
+        return "audit_ritual", REASON_RITUAL
 
-    # 6. Pre-commit quality gate (syntax, conflicts, mojibake, ruff fatal/blank-lines, stale static bundle)
+    # 6. Pre-commit quality gate (syntax, conflicts, BOM, mojibake, test-skip hacks, ruff, bundle sync)
     commit_err = _check_git_commit(raw_cwd, cmd)
     if commit_err:
-        return commit_err
+        return "git_commit_gate", commit_err
 
     # 7. Dirty-tree protection against destructive reset / checkout -- / restore / clean -f
     dirty_err = _check_dirty_git_destructive(raw_cwd, cmd)
     if dirty_err:
-        return dirty_err
+        return "dirty_git_destructive", dirty_err
 
     return None
 
 
-def _check_write_path(p_norm: str, config: dict) -> str | None:
+def _check_write_path(p_norm: str, config: dict) -> tuple[str, str] | None:
     if not p_norm:
         return None
 
@@ -669,7 +786,7 @@ def _check_write_path(p_norm: str, config: dict) -> str | None:
     if m_bot:
         fname = m_bot.group(2)
         if fname.endswith((".md", ".txt")) and fname not in (BOT_ROOT_WHITELIST | extra_allow):
-            return REASON_BOT_ROOT_DRAFT
+            return "bot_root_draft", REASON_BOT_ROOT_DRAFT
 
     if re.search(r"(?:^|/)\.orca/bots/[^/]+/memory/", p_norm):
         return None
@@ -678,11 +795,11 @@ def _check_write_path(p_norm: str, config: dict) -> str | None:
 
     basename = p_norm.rsplit("/", 1)[-1]
     if basename.startswith("sha256sums"):
-        return REASON_RITUAL
+        return "audit_ritual", REASON_RITUAL
     if p_norm.startswith(("docs/reports/", "evidence/")) or "/docs/reports/" in p_norm or "/evidence/" in p_norm:
-        return REASON_RITUAL
+        return "audit_ritual", REASON_RITUAL
     if re.match(r"^(?:report|evidence|status|acceptance|signoff)-.*\.md$", basename):
-        return REASON_RITUAL
+        return "audit_ritual", REASON_RITUAL
 
     return None
 
@@ -701,11 +818,151 @@ def _find_local_node_tool(fpath: pathlib.Path, tool_name: str) -> str | None:
     return None
 
 
-def _autofix_file(fpath: pathlib.Path) -> None:
-    if os.environ.get("TEAM_GUARD_AUTOFIX", "").strip().lower() in ("0", "false", "off"):
+def _events_file_path() -> pathlib.Path:
+    env_p = os.environ.get("TEAM_GUARD_EVENTS_FILE", "").strip()
+    if env_p:
+        return pathlib.Path(env_p)
+    cfg_env = os.environ.get("TEAM_GUARD_CONFIG", "").strip()
+    if cfg_env:
+        return pathlib.Path(cfg_env).parent / "events.jsonl"
+    return pathlib.Path(__file__).resolve().parent / "events.jsonl"
+
+
+def _record_event(host: str, event: str, decision: str, rule: str, ms: int) -> None:
+    if os.environ.get("TEAM_GUARD_TELEMETRY", "").strip().lower() in ("0", "false", "off"):
         return
+    try:
+        ep = _events_file_path()
+        ep.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "host": host,
+            "event": event,
+            "decision": decision,
+            "rule": rule,
+            "ms": max(0, int(ms)),
+        }
+        with ep.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if ep.stat().st_size > 262_144:
+            lines = ep.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if len(lines) > 1500:
+                ep.write_text("\n".join(lines[-1500:]) + "\n", encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+
+
+def _run_stats_cli(args: list[str]) -> int:
+    as_json = "--json" in args
+    reset = "--reset" in args
+    custom_file = ""
+    if "--file" in args:
+        idx = args.index("--file")
+        if idx + 1 < len(args):
+            custom_file = args[idx + 1].strip()
+    ep = pathlib.Path(custom_file) if custom_file else _events_file_path()
+    if "--help" in args or "-h" in args:
+        print("Usage: team_guard.py --stats [--json] [--file <events.jsonl>] [--reset]")
+        return 0
+    if reset:
+        try:
+            if ep.exists():
+                ep.unlink()
+        except OSError:
+            pass
+        if as_json:
+            print(json.dumps({"reset": True, "events_file": str(ep)}, ensure_ascii=False))
+        else:
+            print(f"[TEAM-GUARD] 已清空遥测日志: {ep}")
+        return 0
+
+    rows: list[dict] = []
+    if ep.is_file():
+        for raw_line in ep.read_text(encoding="utf-8", errors="ignore").splitlines():
+            s = raw_line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+            except json.JSONDecodeError:
+                continue
+
+    by_host: dict[str, int] = {}
+    by_event: dict[str, int] = {}
+    by_decision: dict[str, int] = {}
+    denies_by_rule: dict[str, int] = {}
+    warns_by_rule: dict[str, int] = {}
+    autofixes_by_tool: dict[str, int] = {}
+    latencies: list[int] = []
+    bypass_count = 0
+
+    for row in rows:
+        h = str(row.get("host") or "unknown")
+        ev = str(row.get("event") or "unknown")
+        dec = str(row.get("decision") or "unknown")
+        rule = str(row.get("rule") or "")
+        by_host[h] = by_host.get(h, 0) + 1
+        by_event[ev] = by_event.get(ev, 0) + 1
+        by_decision[dec] = by_decision.get(dec, 0) + 1
+        if dec == "bypass":
+            bypass_count += 1
+        if dec == "deny" and rule:
+            denies_by_rule[rule] = denies_by_rule.get(rule, 0) + 1
+        elif dec == "warn" and rule:
+            for r_item in rule.split(","):
+                k = r_item.strip()
+                if k:
+                    warns_by_rule[k] = warns_by_rule.get(k, 0) + 1
+        elif dec == "autofix" and rule:
+            autofixes_by_tool[rule] = autofixes_by_tool.get(rule, 0) + 1
+        ms_val = row.get("ms")
+        if isinstance(ms_val, (int, float)):
+            latencies.append(int(ms_val))
+
+    latencies.sort()
+    n_lat = len(latencies)
+    lat_summary = {
+        "p50": latencies[n_lat // 2] if n_lat else 0,
+        "p95": latencies[min(n_lat - 1, int(n_lat * 0.95))] if n_lat else 0,
+        "max": latencies[-1] if n_lat else 0,
+    }
+    report = {
+        "events_file": str(ep),
+        "total_events": len(rows),
+        "by_host": by_host,
+        "by_event": by_event,
+        "by_decision": by_decision,
+        "denies_by_rule": dict(sorted(denies_by_rule.items(), key=lambda kv: -kv[1])),
+        "warns_by_rule": dict(sorted(warns_by_rule.items(), key=lambda kv: -kv[1])),
+        "autofixes_by_tool": dict(sorted(autofixes_by_tool.items(), key=lambda kv: -kv[1])),
+        "bypass_count": bypass_count,
+        "latency_ms": lat_summary,
+    }
+    if as_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"[TEAM-GUARD STATS] events={report['total_events']} bypass={bypass_count} "
+            f"p50={lat_summary['p50']}ms p95={lat_summary['p95']}ms file={ep}"
+        )
+        if report["denies_by_rule"]:
+            print("  denies_by_rule:", report["denies_by_rule"])
+        if report["warns_by_rule"]:
+            print("  warns_by_rule:", report["warns_by_rule"])
+        if report["autofixes_by_tool"]:
+            print("  autofixes_by_tool:", report["autofixes_by_tool"])
+    return 0
+
+
+def _autofix_file(fpath: pathlib.Path) -> str | None:
+    if os.environ.get("TEAM_GUARD_AUTOFIX", "").strip().lower() in ("0", "false", "off"):
+        return None
     ext = fpath.suffix.lower()
     try:
+        before_bytes = fpath.read_bytes() if fpath.is_file() else b""
+        tool_used: str | None = None
         if ext == ".py":
             ruff_bin = shutil.which("ruff")
             if ruff_bin:
@@ -714,23 +971,35 @@ def _autofix_file(fpath: pathlib.Path) -> None:
                     capture_output=True,
                     timeout=4.0,
                 )
+                tool_used = "ruff"
         elif ext == ".go":
             gofmt_bin = shutil.which("gofmt")
             if gofmt_bin:
                 subprocess.run([gofmt_bin, "-w", str(fpath)], capture_output=True, timeout=4.0)
+                tool_used = "gofmt"
         elif ext in (".ts", ".tsx", ".js", ".jsx"):
-            biome_bin = _find_local_node_tool(fpath, "biome")
-            if biome_bin:
-                subprocess.run([biome_bin, "check", "--write", str(fpath)], capture_output=True, timeout=4.0)
-                return
-            eslint_bin = _find_local_node_tool(fpath, "eslint")
-            if eslint_bin:
-                subprocess.run([eslint_bin, "--fix", "--quiet", str(fpath)], capture_output=True, timeout=4.0)
+            oxfmt_bin = _find_local_node_tool(fpath, "oxfmt")
+            if oxfmt_bin:
+                subprocess.run([oxfmt_bin, str(fpath)], capture_output=True, timeout=4.0)
+                tool_used = "oxfmt"
+            else:
+                biome_bin = _find_local_node_tool(fpath, "biome")
+                if biome_bin:
+                    subprocess.run([biome_bin, "check", "--write", str(fpath)], capture_output=True, timeout=4.0)
+                    tool_used = "biome"
+                else:
+                    eslint_bin = _find_local_node_tool(fpath, "eslint")
+                    if eslint_bin:
+                        subprocess.run([eslint_bin, "--fix", "--quiet", str(fpath)], capture_output=True, timeout=4.0)
+                        tool_used = "eslint"
+        if tool_used and fpath.is_file() and fpath.read_bytes() != before_bytes:
+            return tool_used
     except Exception:
         pass
+    return None
 
 
-def _handle_posttool(host: str, data: dict) -> int:
+def _handle_posttool(host: str, data: dict, t0: float) -> int:
     has_error = bool(data.get("error"))
     tr = data.get("tool_response")
     if isinstance(tr, dict) and tr.get("is_error"):
@@ -738,6 +1007,8 @@ def _handle_posttool(host: str, data: dict) -> int:
 
     cwd, tool, _cmd, paths = _extract_payload(host, data)
     warnings: list[str] = []
+    warn_rules: list[str] = []
+    fixed_tools: list[str] = []
 
     if not has_error and tool.lower() in WRITE_TOOLS:
         for raw_p in paths:
@@ -753,21 +1024,43 @@ def _handle_posttool(host: str, data: dict) -> int:
             except OSError:
                 continue
 
-            _autofix_file(fpath)
+            fixed = _autofix_file(fpath)
+            if fixed:
+                fixed_tools.append(fixed)
 
             ext = fpath.suffix.lower()
             if ext in TEXT_CHECK_EXTS:
                 try:
                     raw_bytes = fpath.read_bytes()
+                    bom_err = _check_bytes_bom(raw_bytes)
+                    if bom_err:
+                        warnings.append(f"{fpath.name}: {bom_err}。")
+                        warn_rules.append("bom")
+                        continue
                     txt = raw_bytes.decode("utf-8")
-                    p_norm = _resolve_norm_path(str(fpath), cwd)
-                    moj = _check_text_mojibake(txt, _is_test_relpath(p_norm))
+                    moj = _check_text_mojibake(txt)
                     if moj:
                         warnings.append(f"{fpath.name}: {moj}，请立即修复。")
+                        warn_rules.append("mojibake")
+                    if ext == ".json":
+                        try:
+                            json.loads(txt)
+                        except json.JSONDecodeError as exc:
+                            warnings.append(f"{fpath.name}:{exc.lineno}: JSON 语法错误 ({exc.msg})，请立即修复。")
+                            warn_rules.append("invalid_json")
                 except UnicodeDecodeError:
                     warnings.append(f"{fpath.name}: 非合法 UTF-8 编码，请立即重写为 UTF-8。")
+                    warn_rules.append("invalid_utf8")
                 except OSError:
                     pass
+
+    dt_ms = int((time.perf_counter() - t0) * 1000)
+    if warnings:
+        _record_event(host, "PostToolUse", "warn", ",".join(dict.fromkeys(warn_rules)), dt_ms)
+    elif fixed_tools:
+        _record_event(host, "PostToolUse", "autofix", fixed_tools[0], dt_ms)
+    else:
+        _record_event(host, "PostToolUse", "allow", "", dt_ms)
 
     if host == "antigravity":
         if warnings:
@@ -844,7 +1137,7 @@ def _build_code_map(cwd: str) -> str:
     files_seen = 0
     total_chars = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in SKIP_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in CODEMAP_SKIP_DIRS and not d.startswith("."))
         for fn in sorted(filenames):
             ext = os.path.splitext(fn)[1].lower()
             if ext not in SRC_EXTS or SKIP_FILE_RE.match(fn):
@@ -925,10 +1218,15 @@ def _emit_inject(host: str, event: str, text: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) > 1 and argv[1].startswith("--"):
+        return _run_stats_cli(argv[1:])
+
+    t0 = time.perf_counter()
     host = argv[1].lower() if len(argv) > 1 else "claude"
     event = argv[2] if len(argv) > 2 else "PreToolUse"
 
     if os.environ.get("TEAM_GUARD", "").strip().lower() in ("0", "false", "off"):
+        _record_event(host, event, "bypass", "env_off", int((time.perf_counter() - t0) * 1000))
         if host == "antigravity":
             if event == "PreToolUse":
                 print('{"decision":"allow"}')
@@ -942,18 +1240,20 @@ def main(argv: list[str]) -> int:
         data = {}
 
     if event == "PostToolUse":
-        return _handle_posttool(host, data)
+        return _handle_posttool(host, data, t0)
 
     config = _load_config()
     cwd, tool, cmd, paths = _extract_payload(host, data)
 
     if event == "PreToolUse":
-        deny_reason = _check_command(cwd, cmd, config)
-        if not deny_reason and tool.lower() in WRITE_TOOLS:
+        hit = _check_command(cwd, cmd, config)
+        if not hit and tool.lower() in WRITE_TOOLS:
             for p in paths:
-                deny_reason = _check_write_path(_resolve_norm_path(p, cwd), config)
-                if deny_reason:
+                hit = _check_write_path(_resolve_norm_path(p, cwd), config)
+                if hit:
                     break
+        rule_id, deny_reason = hit if hit else ("", None)
+        _record_event(host, "PreToolUse", "deny" if deny_reason else "allow", rule_id, int((time.perf_counter() - t0) * 1000))
         return _emit_pretool(host, deny_reason)
 
     if event in ("SessionStart", "SubagentStart"):
@@ -964,6 +1264,7 @@ def main(argv: list[str]) -> int:
         cmap = _build_code_map(cwd)
         if cmap:
             parts.append(f"[CODEBASE-MAP]\n{cmap}")
+        _record_event(host, event, "inject", "session_context", int((time.perf_counter() - t0) * 1000))
         return _emit_inject(host, event, "\n".join(parts))
 
     return 0

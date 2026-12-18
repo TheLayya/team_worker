@@ -21,6 +21,7 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUARD = REPO_ROOT / "hooks" / "team_guard.py"
 INSTALLER = REPO_ROOT / "scripts" / "install_hooks.py"
+VERIFY_READY = REPO_ROOT / "scripts" / "verify_ready.py"
 
 CLAUDE_HOOK = "/opt/hosts/claude-hook"
 CODEX_HOOK = "/opt/hosts/codex-hook"
@@ -106,6 +107,8 @@ class TeamGuardTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop("TEAM_GUARD", None)
         env.pop("TEAM_GUARD_CONFIG", None)
+        env["TEAM_GUARD_TELEMETRY"] = "off"
+        env.pop("TEAM_GUARD_EVENTS_FILE", None)
         if env_extra:
             for k, v in env_extra.items():
                 if v is None:
@@ -787,7 +790,7 @@ class TeamGuardTests(unittest.TestCase):
                 (repo / "notes.md").unlink()
 
                 # (c) CJK mojibake
-                (repo / "ui_msg.py").write_text('MSG = "提示???错误"\n', encoding="utf-8")
+                (repo / "ui_msg.py").write_text('MSG = "提示???错误"\n', encoding="utf-8")  # team-guard: allow-mojibake
                 _git(repo, "add", "ui_msg.py")
                 self.assert_agy_deny(
                     {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "wip"'}}},
@@ -858,7 +861,7 @@ class TeamGuardTests(unittest.TestCase):
 
                 # Mojibake in non-test file triggers immediate alert matching exact host schemas
                 bad_f = root / "handler.py"
-                bad_f.write_text('MSG = "渠道???错误"\n', encoding="utf-8")
+                bad_f.write_text('MSG = "渠道???错误"\n', encoding="utf-8")  # team-guard: allow-mojibake
                 for stem in ("claude-posttool", "codex-posttool"):
                     rc_m, out_m, _ = self.run_wrapper(
                         stem,
@@ -939,7 +942,7 @@ class TeamGuardTests(unittest.TestCase):
 
                 # Introduce syntax error + mojibake + audit clutter
                 (repo / "bad.py").write_text("def f(:\n", encoding="utf-8")
-                (repo / "text.md").write_text("中文???乱码\n", encoding="utf-8")
+                (repo / "text.md").write_text("中文???乱码\n", encoding="utf-8")  # team-guard: allow-mojibake
                 (repo / "SHA256SUMS.txt").write_text("abc  ok.py\n", encoding="utf-8")
 
                 r_bad = subprocess.run(
@@ -1012,7 +1015,7 @@ class TeamGuardTests(unittest.TestCase):
                 self.assertTrue(json.loads(r_clean.stdout)["ok"])
 
                 # UTF-8 -> GBK double-encoded mojibake must be caught in PostToolUse, git commit, and verify_ready
-                readme.write_text("# production-project锛氳鍑烘兂鍋氱殑浜\n\n鏄紝涓嶅彲缂哄皯鐨勩\n", encoding="utf-8")
+                readme.write_text("# production-project锛氳鍑烘兂鍋氱殑浜\n\n鏄紝涓嶅彲缂哄皯鐨勩\n", encoding="utf-8")  # team-guard: allow-mojibake
                 _git(repo, "add", "README.md")
 
                 for stem in ("claude-posttool", "codex-posttool"):
@@ -1124,6 +1127,292 @@ class TeamGuardTests(unittest.TestCase):
                     {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard HEAD"}}},
                     env_extra={"TEAM_GUARD": "off"},
                 )
+
+    def test_powershell_encoding_writes_blocked_and_safe_commands_allowed(self):
+        with tempfile.TemporaryDirectory() as td:
+            proj = pathlib.Path(td) / "ps-proj"
+            proj.mkdir()
+
+            for bad_cmd in (
+                "Set-Content -Path README.md -Value 'hello'",
+                "'export const x = 1;' | Out-File -FilePath web/src/App.tsx",
+                "Add-Content config.json '{}'",
+            ):
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
+                    "Set-Content / Out-File",
+                )
+                self.assert_claude_codex_deny(
+                    "codex-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
+                    "Set-Content / Out-File",
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                    "Set-Content / Out-File",
+                )
+
+            for ok_cmd in (
+                "Get-Help Set-Content",
+                "Set-Content --help",
+                "Out-File run.log",
+                "python -X utf8 -c \"open('README.md', 'w', encoding='utf-8').write('ok')\"",
+                'echo "Set-Content README.md"',
+            ):
+                self.assert_claude_codex_allow(
+                    "claude-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": ok_cmd}},
+                )
+                self.assert_agy_allow(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+
+            self.assert_agy_allow(
+                {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": "Set-Content README.md ok"}}},
+                env_extra={"TEAM_GUARD": "off"},
+            )
+
+    def test_bom_and_test_file_mojibake_and_json_syntax_caught(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "bom-repo"
+            _init_git_repo(repo)
+            (repo / "tests").mkdir()
+            (repo / "seed.txt").write_text("seed\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            # 1) UTF-8 BOM in test file caught by PostToolUse, git commit, and verify_ready
+            bom_py = repo / "tests" / "test_bom.py"
+            bom_py.write_bytes(b"\xef\xbb\xbfdef test_ok():\n    assert True\n")
+            _git(repo, "add", "tests/test_bom.py")
+
+            rc_pc, out_pc, _ = self.run_wrapper(
+                "claude-posttool",
+                {"cwd": str(repo), "tool_name": "Write", "tool_input": {"file_path": str(bom_py)}},
+            )
+            self.assertEqual(rc_pc, 0, out_pc)
+            self.assertIn("BOM", json.loads(out_pc)["hookSpecificOutput"]["additionalContext"])
+
+            rc_pa, out_pa, _ = self.run_wrapper(
+                "agy-posttool",
+                {"cwd": str(repo), "toolCall": {"name": "write_file", "args": {"Path": str(bom_py)}}},
+            )
+            self.assertEqual(rc_pa, 0, out_pa)
+            self.assertIn("BOM", json.loads(out_pa)["overwriteResult"])
+
+            self.assert_agy_deny(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "bom"'}}},
+                "BOM",
+            )
+            r_bom = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_bom.returncode, 1, r_bom.stdout)
+            self.assertEqual(json.loads(r_bom.stdout)["checks"]["utf8_and_mojibake"]["status"], "failed")
+
+            # 2) Test-file mojibake caught too (no blind spot), allow-mojibake annotation respected, broken JSON caught
+            bom_py.unlink()
+            _git(repo, "reset", "HEAD", "--", "tests/test_bom.py")
+
+            bad_test = repo / "tests" / "ui.test.tsx"
+            garbled_txt = "production-project：说出想做的事".encode("utf-8").decode("gb18030", errors="replace")
+            bad_test.write_text(f'export const label = "{garbled_txt}";\n', encoding="utf-8")
+            bad_json = repo / "config.json"
+            bad_json.write_text('{"a": 1,}\n', encoding="utf-8")
+            _git(repo, "add", ".")
+
+            self.assert_claude_codex_deny(
+                "claude-pretool",
+                {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "test bad"'}},
+                "JSON 语法错误",
+            )
+            self.assert_agy_deny(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "test bad"'}}},
+                "乱码",
+            )
+            r_tj = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_tj.returncode, 1, r_tj.stdout)
+            d_tj = json.loads(r_tj.stdout)
+            self.assertEqual(d_tj["checks"]["utf8_and_mojibake"]["status"], "failed")
+            self.assertEqual(d_tj["checks"]["compile_and_lint"]["status"], "failed")
+
+            # Allow explicit opt-out marker + valid JSON -> passes
+            bad_test.write_text(f'export const label = "{garbled_txt}"; // team-guard: allow-mojibake\n', encoding="utf-8")
+            bad_json.write_text('{"a": 1}\n', encoding="utf-8")
+            _git(repo, "add", ".")
+            self.assert_agy_allow(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "ok"'}}},
+            )
+            r_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+            self.assertTrue(json.loads(r_ok.stdout)["ok"])
+
+    def test_git_no_verify_force_push_and_test_skip_reward_hacking_blocked(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "safety-repo"
+            _init_git_repo(repo)
+            _git(repo, "checkout", "-b", "main")
+            (repo / "tests").mkdir()
+            (repo / "src").mkdir()
+            (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            # --no-verify / -n / bare --force blocked across engines
+            for bad_cmd in (
+                'git commit --no-verify -m "skip"',
+                'git commit -n -m "skip"',
+                'git commit -an -m "skip"',
+                "git push --force origin feat/demo",
+                "git push -f origin feat/demo",
+                "git push --force-with-lease origin main",
+                "git push --force-with-lease",
+            ):
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
+                    "[TEAM-GUARD]",
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                    "[TEAM-GUARD]",
+                )
+
+            # Quoted --no-verify inside commit message & normal commit allowed
+            for ok_cmd in (
+                'git commit -m "document --no-verify safeguard"',
+                'git commit -am "update"',
+            ):
+                self.assert_agy_allow(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                )
+
+            # --force-with-lease on feature branch allowed
+            _git(repo, "checkout", "-b", "feat/demo")
+            self.assert_claude_codex_allow(
+                "claude-pretool",
+                {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git push --force-with-lease origin feat/demo"}},
+            )
+            self.assert_agy_allow(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git push --force-with-lease origin feat/demo"}}},
+            )
+
+            # Adding unannotated test skip or @ts-nocheck blocked in git commit & verify_ready
+            skip_marker = "@" + "pytest.mark.skip(reason='flaky')"
+            nocheck_marker = "//" + " @ts-nocheck"
+            (repo / "tests" / "test_hack.py").write_text(
+                f"import pytest\n\n{skip_marker}\ndef test_x():\n    assert False\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "comp.tsx").write_text(f"{nocheck_marker}\nexport const C = () => 1;\n", encoding="utf-8")
+            _git(repo, "add", ".")
+
+            self.assert_claude_codex_deny(
+                "claude-pretool",
+                {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "hack tests"'}},
+                "skip",
+            )
+            r_int = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_int.returncode, 1, r_int.stdout)
+            d_int = json.loads(r_int.stdout)
+            self.assertEqual(d_int["checks"]["test_integrity"]["status"], "failed")
+            self.assertEqual(len(d_int["checks"]["test_integrity"]["errors"]), 2)
+
+            # Explicit allow-skip annotation passes test_integrity & commit gate
+            (repo / "tests" / "test_hack.py").write_text(
+                f"import pytest\n\n{skip_marker}  # team-guard: allow-skip\ndef test_x():\n    assert True\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "comp.tsx").write_text(
+                f"{nocheck_marker} team-guard: allow-skip\nexport const C = () => 1;\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            r_int_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_int_ok.returncode, 0, r_int_ok.stdout)
+            self.assertEqual(json.loads(r_int_ok.stdout)["checks"]["test_integrity"]["status"], "passed")
+            self.assert_agy_allow(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "annotated"'}}},
+            )
+
+    def test_privacy_safe_telemetry_and_stats_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            proj = td_path / "secret-proj-path"
+            proj.mkdir()
+            ev_file = td_path / "events.jsonl"
+            bom_file = proj / "bad.md"
+            bom_file.write_bytes(b"\xef\xbb\xbfhello\n")
+
+            env_tel = {"TEAM_GUARD_TELEMETRY": "1", "TEAM_GUARD_EVENTS_FILE": str(ev_file)}
+            self.run_wrapper("claude-session", {"cwd": str(proj)}, env_tel)
+            self.run_wrapper("claude-pretool", {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": "git status"}}, env_tel)
+            self.run_wrapper(
+                "claude-pretool",
+                {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": "Set-Content -Path secret.md -Value 'p'"}},
+                env_tel,
+            )
+            self.run_wrapper("agy-posttool", {"cwd": str(proj), "toolCall": {"name": "write_file", "args": {"Path": str(bom_file)}}}, env_tel)
+            self.run_wrapper(
+                "claude-pretool",
+                {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": "git status"}},
+                {**env_tel, "TEAM_GUARD": "off"},
+            )
+
+            self.assertTrue(ev_file.is_file())
+            raw_log = ev_file.read_text(encoding="utf-8")
+            self.assertEqual(len(raw_log.splitlines()), 5)
+            # Zero privacy leakage of commands, prompts, or filesystem paths
+            for sensitive in ("Set-Content", "secret.md", "secret-proj-path", "bad.md"):
+                self.assertNotIn(sensitive, raw_log)
+
+            st = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(GUARD), "--stats", "--file", str(ev_file), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(st.returncode, 0, st.stdout)
+            report = json.loads(st.stdout)
+            self.assertEqual(report["total_events"], 5)
+            self.assertEqual(report["denies_by_rule"]["ps_encoding_write"], 1)
+            self.assertEqual(report["warns_by_rule"]["bom"], 1)
+            self.assertEqual(report["bypass_count"], 1)
+            self.assertEqual(report["by_event"]["SessionStart"], 1)
+            self.assertIn("p50", report["latency_ms"])
+
+            rst = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(GUARD), "--stats", "--file", str(ev_file), "--reset"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(rst.returncode, 0)
+            self.assertFalse(ev_file.exists())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
