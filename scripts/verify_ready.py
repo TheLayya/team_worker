@@ -16,6 +16,9 @@ SKIP_DIRS = {
     "venv", ".venv", "__pycache__", "coverage", ".next", "target",
 }
 SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$", re.I)
+GBK_MOJIBAKE_RE = re.compile(
+    r"(?:锛[氱氳紝€Œ锛]|銆[傦€]|鐨[勨殑勪€]|鏄[€]|涓[嶅€]|鍙[€]|璇[达疯€]|鎴[戠戝€]|浠[ュ€]|鏈[€]|闇[€]|閲[嶅€])"
+)
 TEXT_EXTS = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
     ".md", ".json", ".toml", ".yaml", ".yml", ".css", ".scss", ".html", ".sh", ".sql", ".vue", ".svelte",
@@ -67,6 +70,16 @@ def _collect_changed_files(root: pathlib.Path, base_ref: str | None) -> list[str
     return files
 
 
+def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
+    if "\ufffd" in text:
+        return f"{rel}: U+FFFD replacement character in {scope}"
+    if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", text):
+        return f"{rel}: CJK-adjacent ??? mojibake in {scope}"
+    if GBK_MOJIBAKE_RE.search(text):
+        return f"{rel}: UTF-8-to-GBK double-encoding mojibake in {scope}"
+    return None
+
+
 def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str]]:
     mojibake_errs: list[str] = []
     conflict_errs: list[str] = []
@@ -92,10 +105,9 @@ def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[l
                 continue
             is_test = _is_test_relpath(cur_file.lower())
             if not is_test:
-                if "\ufffd" in added:
-                    mojibake_errs.append(f"{cur_file}: U+FFFD replacement character in added diff")
-                elif re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", added):
-                    mojibake_errs.append(f"{cur_file}: CJK-adjacent ??? mojibake in added diff")
+                issue = _find_mojibake_issue(added, cur_file, "added diff")
+                if issue:
+                    mojibake_errs.append(issue)
     return mojibake_errs, conflict_errs
 
 
@@ -138,10 +150,9 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
                 continue
             # Also scan untracked/new text files not yet in git diff
             if not _is_test_relpath(rel.lower()):
-                if "\ufffd" in raw_text:
-                    moj_errs.append(f"{rel}: contains U+FFFD replacement character")
-                elif re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", raw_text):
-                    moj_errs.append(f"{rel}: contains CJK-adjacent ??? mojibake")
+                issue = _find_mojibake_issue(raw_text, rel, "file content")
+                if issue:
+                    moj_errs.append(issue)
     moj_errs = list(dict.fromkeys(moj_errs))
     checks["utf8_and_mojibake"] = {"status": "failed" if moj_errs else "passed", "errors": moj_errs}
 

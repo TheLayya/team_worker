@@ -245,12 +245,19 @@ def _is_test_relpath(rel_norm: str) -> bool:
     )
 
 
+GBK_MOJIBAKE_RE = re.compile(
+    r"(?:锛[氱氳紝€Œ锛]|銆[傦€]|鐨[勨殑勪€]|鏄[€]|涓[嶅€]|鍙[€]|璇[达疯€]|鎴[戠戝€]|浠[ュ€]|鏈[€]|闇[€]|閲[嶅€])"
+)
+
+
 def _check_text_mojibake(text: str, is_test_file: bool) -> str | None:
     if not is_test_file:
         if "\ufffd" in text:
             return "存在 UTF-8 替换乱码字符 (U+FFFD)"
         if re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", text):
             return "存在紧邻中文的连续 `???` 编码乱码"
+        if GBK_MOJIBAKE_RE.search(text):
+            return "存在 UTF-8→GBK 双重编码乱码（请以纯 UTF-8 重写，勿用 GBK 管道/Set-Content）"
     return None
 
 
@@ -260,6 +267,31 @@ def _run_git(repo_dir: str, args: list[str], timeout: float = 2.0) -> subprocess
         capture_output=True,
         timeout=timeout,
     )
+
+
+def _resolve_git_repo_dir(raw_cwd: str, cmd: str, match_start: int, opts: str) -> str:
+    repo_dir = raw_cwd
+    c_matches = re.findall(r'-C\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|]+))', opts)
+    if c_matches:
+        last = c_matches[-1]
+        repo_dir = next((x for x in last if x), raw_cwd)
+    else:
+        before = cmd[:match_start]
+        cd_matches = re.findall(
+            r'(?:^|[;&|])\s*(?:cd|pushd|Set-Location)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|]+))',
+            before,
+            re.I,
+        )
+        if cd_matches:
+            last_cd = cd_matches[-1]
+            cand = next((x for x in last_cd if x), "")
+            if cand:
+                repo_dir = cand
+    if not repo_dir:
+        repo_dir = "."
+    if raw_cwd and not pathlib.Path(repo_dir).is_absolute():
+        repo_dir = str(pathlib.Path(raw_cwd) / repo_dir)
+    return repo_dir
 
 
 def _extract_git_commit_context(raw_cwd: str, cmd: str) -> tuple[str, str] | None:
@@ -273,24 +305,7 @@ def _extract_git_commit_context(raw_cwd: str, cmd: str) -> tuple[str, str] | Non
     tail = m.group("tail") or ""
     if re.search(r"--(?:help|dry-run)\b", tail, re.I):
         return None
-
-    repo_dir = raw_cwd
-    opts = m.group("opts") or ""
-    c_matches = re.findall(r'-C\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|]+))', opts)
-    if c_matches:
-        last = c_matches[-1]
-        repo_dir = next((x for x in last if x), raw_cwd)
-    else:
-        before = cmd[: m.start()]
-        cd_matches = re.findall(r'(?:^|[;&|])\s*(?:cd|pushd|Set-Location)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|]+))', before, re.I)
-        if cd_matches:
-            last_cd = cd_matches[-1]
-            cand = next((x for x in last_cd if x), "")
-            if cand:
-                repo_dir = cand
-
-    if not repo_dir:
-        repo_dir = "."
+    repo_dir = _resolve_git_repo_dir(raw_cwd, cmd, m.start(), m.group("opts") or "")
     return repo_dir, tail
 
 
@@ -453,6 +468,110 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
     return None
 
 
+def _check_dirty_git_destructive(raw_cwd: str, cmd: str) -> str | None:
+    pat = re.compile(
+        r"(?:^|[;&|\n]|&&|\|\|)\s*(?:&\s+)?git\b"
+        r"(?P<opts>(?:\s+(?:-C\s+(?:\"[^\"]+\"|'[^']+'|\S+)|--git-dir=\S+|--work-tree=\S+|--no-optional-locks))*)"
+        r"\s+(?P<subcmd>reset|checkout|restore|clean)\b(?P<tail>[^\n;&|]*)",
+        re.I,
+    )
+    for m in pat.finditer(cmd):
+        subcmd = m.group("subcmd").lower()
+        tail = m.group("tail") or ""
+        if re.search(r"(?:^|\s)(?:--help|-h|--dry-run|-[A-Za-z]*n[A-Za-z]*)(?:\s|$)", tail, re.I):
+            continue
+
+        label: str | None = None
+        check_untracked = False
+        check_ignored = False
+        checkout_candidates: list[str] | None = None
+
+        if subcmd == "reset":
+            if re.search(r"(?:^|\s)--hard(?:\s|$)", tail, re.I):
+                label = "git reset --hard"
+        elif subcmd == "restore":
+            has_staged = bool(re.search(r"(?:^|\s)(?:--staged|-[A-Za-z]*S[A-Za-z]*)(?:\s|$)", tail))
+            has_worktree = bool(re.search(r"(?:^|\s)(?:--worktree|-[A-Za-z]*W[A-Za-z]*)(?:\s|$)", tail))
+            if not (has_staged and not has_worktree):
+                label = "git restore"
+        elif subcmd == "clean":
+            if re.search(r"(?:^|\s)(?:--force|-[A-Za-z]*f[A-Za-z]*)(?:\s|$)", tail):
+                label = "git clean -f"
+                check_untracked = True
+                check_ignored = bool(re.search(r"(?:^|\s)-[A-Za-z]*x[A-Za-z]*(?:\s|$)", tail))
+        elif subcmd == "checkout":
+            if re.search(r"(?:^|\s)-b(?:\s|$)", tail, re.I):
+                continue
+            if re.search(r"(?:^|\s)(?:--(?:\s|$)|--force(?:\s|$)|-[A-Za-z]*f[A-Za-z]*(?:\s|$)|\.(?:\s|$))", tail):
+                label = "git checkout --"
+            else:
+                checkout_candidates = [
+                    tok.strip("\"'").replace("\\", "/")
+                    for tok in tail.split()
+                    if tok and not tok.startswith("-")
+                ]
+                if not checkout_candidates:
+                    continue
+                label = "git checkout"
+
+        if not label:
+            continue
+
+        repo_dir = _resolve_git_repo_dir(raw_cwd, cmd, m.start(), m.group("opts") or "")
+        try:
+            top = _run_git(repo_dir, ["rev-parse", "--show-toplevel"], timeout=2.0)
+        except Exception:
+            continue
+        if top.returncode != 0:
+            continue
+        repo_root = pathlib.Path(top.stdout.decode("utf-8", errors="ignore").strip())
+        if not repo_root.is_dir():
+            continue
+
+        status_args = ["status", "--porcelain"]
+        if check_ignored:
+            status_args.append("--ignored")
+        try:
+            st = _run_git(str(repo_root), status_args, timeout=2.0)
+        except Exception:
+            continue
+        if st.returncode != 0:
+            continue
+
+        status_lines = [ln for ln in st.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        if not status_lines:
+            continue
+
+        if check_untracked:
+            has_risk = any(ln.startswith(("?? ", "!! ")) for ln in status_lines)
+        else:
+            tracked_dirty_paths: list[str] = []
+            for ln in status_lines:
+                if ln.startswith(("?? ", "!! ")):
+                    continue
+                p_part = ln[3:].strip().strip('"').replace("\\", "/")
+                if " -> " in p_part:
+                    p_part = p_part.split(" -> ")[-1].strip().strip('"')
+                tracked_dirty_paths.append(p_part)
+            if not tracked_dirty_paths:
+                has_risk = False
+            elif checkout_candidates is not None:
+                has_risk = any(
+                    cand == dirty or dirty.startswith(cand.rstrip("/") + "/")
+                    for cand in checkout_candidates
+                    for dirty in tracked_dirty_paths
+                )
+            else:
+                has_risk = True
+
+        if has_risk:
+            return (
+                f"[TEAM-GUARD] 检测到工作区存在未提交改动，已拦截破坏性命令 `{label}`，"
+                "禁止用 reset/checkout/restore/clean 直接抹除他项未提交文件（临时旁路请设 TEAM_GUARD=off）。"
+            )
+    return None
+
+
 def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
     if not cmd.strip():
         return None
@@ -527,6 +646,11 @@ def _check_command(raw_cwd: str, cmd: str, config: dict) -> str | None:
     commit_err = _check_git_commit(raw_cwd, cmd)
     if commit_err:
         return commit_err
+
+    # 7. Dirty-tree protection against destructive reset / checkout -- / restore / clean -f
+    dirty_err = _check_dirty_git_destructive(raw_cwd, cmd)
+    if dirty_err:
+        return dirty_err
 
     return None
 

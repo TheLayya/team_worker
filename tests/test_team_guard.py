@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +48,26 @@ def _run_installer(args: list[str]) -> tuple[int, dict, str]:
     )
     parsed = json.loads(proc.stdout) if proc.stdout.strip().startswith("{") else {}
     return proc.returncode, parsed, proc.stderr.strip()
+
+
+def _init_git_repo(repo: pathlib.Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    for args in (
+        ["init"],
+        ["config", "user.name", "Test User"],
+        ["config", "user.email", "test@example.com"],
+    ):
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+
+def _git(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
 
 
 class TeamGuardTests(unittest.TestCase):
@@ -508,6 +529,601 @@ class TeamGuardTests(unittest.TestCase):
             self.assertIn("handle_request", msg)
             self.assertLess(dt_a, 1000.0)
 
+    def test_v21_non_orca_machine_and_project_context_injection(self):
+            with tempfile.TemporaryDirectory() as td:
+                td_path = pathlib.Path(td)
+                cfg_path = td_path / "non_orca_config.json"
+                cfg_path.write_text(
+                    json.dumps({"orca_detected": False, "controller_bots": []}),
+                    encoding="utf-8",
+                )
+                repo = td_path / "generic-app"
+                repo.mkdir()
+                (repo / ".git").mkdir()
+                (repo / "AGENTS.md").write_text("Build: pytest -q\nCache: .pytest_cache disabled\n", encoding="utf-8")
+                (repo / "PRODUCT-STATUS.md").write_text("| Feature | Status |\n| Login | Done |\n", encoding="utf-8")
+                (repo / "app.py").write_text("def handle_request():\n    return 1\n", encoding="utf-8")
+                (repo / "lib.rs").write_text("pub fn compute_route() -> i32 { 1 }\n", encoding="utf-8")
+
+                env_extra = {"TEAM_GUARD_CONFIG": str(cfg_path)}
+                for stem in ("claude-session", "codex-session"):
+                    rc, out, dt = self.run_wrapper(stem, {"cwd": str(repo)}, env_extra)
+                    self.assertEqual(rc, 0, out)
+                    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+                    self.assertIn("[TEAM-GUARD]", ctx)
+                    self.assertIn("[PROJECT-AGENTS]", ctx)
+                    self.assertIn("Build: pytest -q", ctx)
+                    self.assertIn("[PRODUCT-STATUS]", ctx)
+                    self.assertIn("| Login | Done |", ctx)
+                    self.assertIn("[CODEBASE-MAP]", ctx)
+                    self.assertIn("handle_request", ctx)
+                    self.assertIn("compute_route", ctx)
+                    self.assertNotIn("orca", ctx.lower())
+                    self.assertNotIn("worker-start", ctx.lower())
+                    self.assertNotIn("Bot 家目录", ctx)
+                    self.assertLess(dt, 1000.0)
+
+                rc_a, out_a, dt_a = self.run_wrapper(
+                    "agy-session",
+                    {"workspacePaths": [str(repo)], "cwd": str(repo)},
+                    env_extra,
+                )
+                self.assertEqual(rc_a, 0, out_a)
+                msg = json.loads(out_a)["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("[TEAM-GUARD]", msg)
+                self.assertIn("[PROJECT-AGENTS]", msg)
+                self.assertIn("[PRODUCT-STATUS]", msg)
+                self.assertIn("compute_route", msg)
+                self.assertNotIn("orca", msg.lower())
+                self.assertNotIn("worker-start", msg.lower())
+                self.assertNotIn("Bot 家目录", msg)
+                self.assertLess(dt_a, 1000.0)
+
+    def test_v21_dynamic_controller_and_anti_tech_debt_needs_you(self):
+            with tempfile.TemporaryDirectory() as td:
+                home = pathlib.Path(td)
+                (home / ".claude").mkdir()
+                lead_dir = home / ".orca" / "bots" / "lead-boss"
+                worker_dir = home / ".orca" / "bots" / "worker-alpha"
+                lead_dir.mkdir(parents=True)
+                worker_dir.mkdir(parents=True)
+                (lead_dir / "SOUL.md").write_text("# Team Lead\nRole: controller\n", encoding="utf-8")
+                (worker_dir / "SOUL.md").write_text("# Worker\nRole: backend\n", encoding="utf-8")
+
+                rc, res, err = _run_installer(
+                    ["--apply", "--home", str(home), "--hosts", "claude", "--json"]
+                )
+                self.assertEqual(rc, 0, err)
+                self.assertTrue(res["orca_detected"])
+                self.assertEqual(res["controller_bots"], ["lead-boss"])
+                cfg_file = pathlib.Path(res["config_path"])
+
+                for cfg_target in (str(cfg_file), str(home / "missing_config.json")):
+                    env_extra = {"TEAM_GUARD_CONFIG": cfg_target}
+                    # Engineer bot blocked on worker-start
+                    self.assert_claude_codex_deny(
+                        "claude-pretool",
+                        {
+                            "cwd": str(worker_dir),
+                            "tool_name": "Bash",
+                            "tool_input": {"command": "orca orchestration worker-start --repo demo --spec x"},
+                        },
+                        "套娃",
+                        env_extra,
+                    )
+                    self.assert_agy_deny(
+                        {
+                            "cwd": str(worker_dir),
+                            "toolCall": {"name": "run_command", "args": {"CommandLine": "orca orchestration worker-start --spec x"}},
+                        },
+                        "套娃",
+                        env_extra,
+                    )
+                    # Controller allowed on worker-start, but blocked on pushing internal tech-debt Needs you
+                    self.assert_agy_allow(
+                        {
+                            "cwd": str(lead_dir),
+                            "toolCall": {"name": "run_command", "args": {"CommandLine": "orca orchestration worker-start --spec x"}},
+                        },
+                        env_extra,
+                    )
+                    self.assert_agy_deny(
+                        {
+                            "cwd": str(lead_dir),
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {"CommandLine": 'orca bot item set 99 --status needs-you --ask "这几个问题先修哪波？"'},
+                            },
+                        },
+                        "自主决策",
+                        env_extra,
+                    )
+                    # Business scope Needs you allowed
+                    self.assert_agy_allow(
+                        {
+                            "cwd": str(lead_dir),
+                            "toolCall": {
+                                "name": "run_command",
+                                "args": {"CommandLine": 'orca bot item set 99 --status needs-you --ask "主站生产域名启用哪一个？"'},
+                            },
+                        },
+                        env_extra,
+                    )
+
+    def test_v21_installer_apply_idempotent_uninstall_windows_and_posix(self):
+            for target_os, ext in (("windows", ".cmd"), ("posix", ".sh")):
+                with self.subTest(target_os=target_os):
+                    with tempfile.TemporaryDirectory() as td:
+                        home = pathlib.Path(td)
+                        (home / ".claude").mkdir()
+                        (home / ".codex").mkdir()
+                        (home / ".gemini" / "config").mkdir(parents=True)
+
+                        claude_p = home / ".claude" / "settings.json"
+                        codex_p = home / ".codex" / "hooks.json"
+                        agy_p = home / ".gemini" / "config" / "hooks.json"
+
+                        claude_p.write_text(
+                            json.dumps(
+                                {
+                                    "theme": "dark",
+                                    "hooks": {
+                                        "PreToolUse": [
+                                            {"matcher": "*", "hooks": [{"type": "command", "command": "/opt/orca/pre"}]}
+                                        ],
+                                        "PostToolUse": [
+                                            {"matcher": "*", "hooks": [{"type": "command", "command": "/opt/orca/post"}]}
+                                        ],
+                                    },
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                        codex_p.write_text(
+                            json.dumps(
+                                {
+                                    "hooks": {
+                                        "PreToolUse": [{"hooks": [{"type": "command", "command": "/opt/orca/codex-pre"}]}],
+                                        "PostToolUse": [{"hooks": [{"type": "command", "command": "/opt/orca/codex-post"}]}],
+                                    }
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                        agy_p.write_text(
+                            json.dumps(
+                                {
+                                    "orca-status": {
+                                        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/orca/agy-pre"}]}],
+                                        "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/orca/agy-post"}]}],
+                                    }
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+
+                        common = ["--home", str(home), "--os", target_os, "--json"]
+                        rc1, r1, err1 = _run_installer(["--apply", *common])
+                        self.assertEqual(rc1, 0, err1)
+                        self.assertEqual(len(r1["wrappers"]), 11)
+                        for w in r1["wrappers"]:
+                            self.assertTrue(w.endswith(ext), w)
+                            self.assertTrue(pathlib.Path(w).is_file())
+
+                        # Idempotent second apply
+                        rc2, r2, err2 = _run_installer(["--apply", *common])
+                        self.assertEqual(rc2, 0, err2)
+                        for h in ("claude", "codex", "antigravity"):
+                            self.assertFalse(r2["hosts"][h]["changed"])
+
+                        rc_chk, r_chk, err_chk = _run_installer(["--check", *common])
+                        self.assertEqual(rc_chk, 0, err_chk)
+                        self.assertTrue(r_chk["all_installed"])
+
+                        c_data = json.loads(claude_p.read_text(encoding="utf-8"))
+                        self.assertEqual(len(c_data["hooks"]["PreToolUse"]), 2)
+                        self.assertEqual(len(c_data["hooks"]["PostToolUse"]), 2)
+                        x_data = json.loads(codex_p.read_text(encoding="utf-8"))
+                        self.assertEqual(len(x_data["hooks"]["PreToolUse"]), 2)
+                        self.assertEqual(len(x_data["hooks"]["PostToolUse"]), 2)
+                        a_data = json.loads(agy_p.read_text(encoding="utf-8"))
+                        self.assertIn("orca-status", a_data)
+                        self.assertEqual(set(a_data["team-guard"].keys()), {"PreToolUse", "PostToolUse", "SessionStart"})
+
+                        # Uninstall keeps original PreToolUse and PostToolUse intact
+                        rc_u, r_u, err_u = _run_installer(["--uninstall", *common])
+                        self.assertEqual(rc_u, 0, err_u)
+                        self.assertEqual(len(r_u["removed_wrappers"]), 11)
+
+                        c_after = json.loads(claude_p.read_text(encoding="utf-8"))
+                        self.assertEqual(len(c_after["hooks"]["PreToolUse"]), 1)
+                        self.assertEqual(len(c_after["hooks"]["PostToolUse"]), 1)
+                        self.assertNotIn("SessionStart", c_after["hooks"])
+                        x_after = json.loads(codex_p.read_text(encoding="utf-8"))
+                        self.assertEqual(len(x_after["hooks"]["PreToolUse"]), 1)
+                        self.assertEqual(len(x_after["hooks"]["PostToolUse"]), 1)
+                        a_after = json.loads(agy_p.read_text(encoding="utf-8"))
+                        self.assertIn("orca-status", a_after)
+                        self.assertNotIn("team-guard", a_after)
+
+    def test_v21_git_commit_hard_gate_syntax_mojibake_conflicts_and_bundle_sync(self):
+            with tempfile.TemporaryDirectory() as td:
+                repo = pathlib.Path(td) / "demo-repo"
+                _init_git_repo(repo)
+                (repo / "backend" / "static" / "console").mkdir(parents=True)
+                (repo / "frontend" / "src").mkdir(parents=True)
+                (repo / "backend" / "static" / "console" / "index.js").write_text("console.log(1);\n", encoding="utf-8")
+                (repo / "frontend" / "src" / "App.tsx").write_text("export const App = () => null;\n", encoding="utf-8")
+                _git(repo, "add", ".")
+                _git(repo, "commit", "-m", "init")
+
+                # (a) Python SyntaxError
+                (repo / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+                _git(repo, "add", "broken.py")
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "wip"'}},
+                    "语法错误",
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": f'git -C "{repo}" commit -m "wip"'}}},
+                    "语法错误",
+                )
+                _git(repo, "reset", "HEAD", "--", "broken.py")
+                (repo / "broken.py").unlink()
+
+                # (b) Conflict markers
+                (repo / "notes.md").write_text("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n", encoding="utf-8")
+                _git(repo, "add", "notes.md")
+                self.assert_claude_codex_deny(
+                    "codex-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "wip"'}},
+                    "冲突标记",
+                )
+                _git(repo, "reset", "HEAD", "--", "notes.md")
+                (repo / "notes.md").unlink()
+
+                # (c) CJK mojibake
+                (repo / "ui_msg.py").write_text('MSG = "提示???错误"\n', encoding="utf-8")
+                _git(repo, "add", "ui_msg.py")
+                self.assert_agy_deny(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "wip"'}}},
+                    "乱码",
+                )
+                _git(repo, "reset", "HEAD", "--", "ui_msg.py")
+                (repo / "ui_msg.py").unlink()
+
+                # (d) Frontend source edited while tracked static bundle omitted
+                (repo / "frontend" / "src" / "App.tsx").write_text("export const App = () => 1;\n", encoding="utf-8")
+                _git(repo, "add", "frontend/src/App.tsx")
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "fe only"'}},
+                    "静态构建产物未同步",
+                )
+                # Clean bypass still works
+                rc_b, out_b, _ = self.run_wrapper(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "fe only"'}},
+                    {"TEAM_GUARD": "off"},
+                )
+                self.assertEqual((rc_b, out_b), (0, ""))
+
+                # Also updating static bundle + valid py passes gate
+                (repo / "backend" / "static" / "console" / "index.js").write_text("console.log(2);\n", encoding="utf-8")
+                (repo / "clean.py").write_text('MSG = "正常中文"\n', encoding="utf-8")
+                _git(repo, "add", ".")
+                self.assert_claude_codex_allow(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "valid"'}},
+                )
+                self.assert_agy_allow(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit --dry-run'}}}
+                )
+
+    def test_v21_posttool_autofix_and_mojibake_alert_across_three_engines(self):
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                py_f = root / "module_a.py"
+                original_ws = "import os\nimport sys\n\n\n\ndef ok():\n    return os.name\n\n\n"
+                py_f.write_text(original_ws, encoding="utf-8")
+
+                # Clean write on Antigravity -> silent "{}" and ruff blank-lines cleaned (if ruff installed), keeping imports!
+                rc_a, out_a, dt_a = self.run_wrapper(
+                    "agy-posttool",
+                    {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": str(py_f)}}},
+                )
+                self.assertEqual(rc_a, 0, out_a)
+                self.assertEqual(json.loads(out_a), {})
+                self.assertLess(dt_a, 1000.0)
+                after_txt = py_f.read_text(encoding="utf-8")
+                self.assertIn("import os", after_txt)
+                self.assertIn("import sys", after_txt)
+                if shutil.which("ruff"):
+                    self.assertNotIn("\n\n\n\n", after_txt)
+                    self.assertFalse(after_txt.endswith("\n\n"))
+
+                # TEAM_GUARD_AUTOFIX=off leaves extra blank lines untouched
+                py_f.write_text(original_ws, encoding="utf-8")
+                rc_c, out_c, _ = self.run_wrapper(
+                    "claude-posttool",
+                    {"cwd": str(root), "tool_name": "Write", "tool_input": {"file_path": str(py_f)}},
+                    {"TEAM_GUARD_AUTOFIX": "off"},
+                )
+                self.assertEqual((rc_c, out_c), (0, ""))
+                self.assertEqual(py_f.read_text(encoding="utf-8"), original_ws)
+
+                # Mojibake in non-test file triggers immediate alert matching exact host schemas
+                bad_f = root / "handler.py"
+                bad_f.write_text('MSG = "渠道???错误"\n', encoding="utf-8")
+                for stem in ("claude-posttool", "codex-posttool"):
+                    rc_m, out_m, _ = self.run_wrapper(
+                        stem,
+                        {"cwd": str(root), "tool_name": "Edit", "tool_input": {"file_path": str(bad_f)}},
+                    )
+                    self.assertEqual(rc_m, 0, out_m)
+                    obj_m = json.loads(out_m)
+                    self.assertEqual(obj_m["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+                    self.assertIn("乱码", obj_m["hookSpecificOutput"]["additionalContext"])
+
+                rc_am, out_am, _ = self.run_wrapper(
+                    "agy-posttool",
+                    {"cwd": str(root), "toolCall": {"name": "edit_file", "args": {"TargetFile": str(bad_f)}}},
+                )
+                self.assertEqual(rc_am, 0, out_am)
+                obj_am = json.loads(out_am)
+                self.assertEqual(list(obj_am.keys()), ["overwriteResult"])
+                self.assertIn("乱码", obj_am["overwriteResult"])
+
+                # Error flag skips warning emission
+                rc_err, out_err, _ = self.run_wrapper(
+                    "agy-posttool",
+                    {"cwd": str(root), "error": "disk full", "toolCall": {"name": "edit_file", "args": {"TargetFile": str(bad_f)}}},
+                )
+                self.assertEqual(rc_err, 0)
+                self.assertEqual(json.loads(out_err), {})
+
+    def test_v21_raw_db_secret_write_and_audit_rituals(self):
+            with tempfile.TemporaryDirectory() as td:
+                proj = pathlib.Path(td) / "demo"
+                proj.mkdir()
+
+                # Raw SQL write to secret_cipher blocked
+                sql_cmd = '''sqlite3 prod.db "UPDATE commerce_payment_channels SET secret_cipher='raw'"'''
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": sql_cmd}},
+                    "secret_cipher",
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": sql_cmd}}},
+                    "secret_cipher",
+                )
+                # Read-only sqlite3 SELECT allowed
+                self.assert_agy_allow(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": 'sqlite3 prod.db "SELECT id FROM commerce_payment_channels"'}}}
+                )
+
+                # Control char escape corruption inside orca command blocked
+                ctrl_cmd = "orca bot item comment 100 --text 'hello\x08world'"
+                self.assert_claude_codex_deny(
+                    "codex-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": ctrl_cmd}},
+                    "--body-file",
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": ctrl_cmd}}},
+                    "--body-file",
+                )
+
+                # Existing audit rituals blocked, native tests allowed
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(proj), "tool_name": "Bash", "tool_input": {"command": "python scripts/evidence_lint.py --dir foo"}},
+                    "形式审计",
+                )
+                self.assert_agy_allow(
+                    {"cwd": str(proj), "toolCall": {"name": "run_command", "args": {"CommandLine": "python -m pytest -q"}}}
+                )
+
+    def test_v21_standalone_verify_ready_cli(self):
+            with tempfile.TemporaryDirectory() as td:
+                repo = pathlib.Path(td) / "verify-repo"
+                _init_git_repo(repo)
+                (repo / "ok.py").write_text("x = 1\n", encoding="utf-8")
+                _git(repo, "add", ".")
+                _git(repo, "commit", "-m", "init")
+
+                # Introduce syntax error + mojibake + audit clutter
+                (repo / "bad.py").write_text("def f(:\n", encoding="utf-8")
+                (repo / "text.md").write_text("中文???乱码\n", encoding="utf-8")
+                (repo / "SHA256SUMS.txt").write_text("abc  ok.py\n", encoding="utf-8")
+
+                r_bad = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str((REPO_ROOT / "scripts" / "verify_ready.py")), str(repo), "--json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(r_bad.returncode, 1, r_bad.stdout)
+                d_bad = json.loads(r_bad.stdout)
+                self.assertFalse(d_bad["ok"])
+                self.assertEqual(d_bad["checks"]["utf8_and_mojibake"]["status"], "failed")
+                self.assertEqual(d_bad["checks"]["compile_and_lint"]["status"], "failed")
+                self.assertEqual(d_bad["checks"]["audit_artifacts"]["status"], "failed")
+
+                # Fix all and re-run -> READY rc=0
+                (repo / "bad.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+                (repo / "text.md").write_text("正常中文\n", encoding="utf-8")
+                (repo / "SHA256SUMS.txt").unlink()
+                r_ok = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str((REPO_ROOT / "scripts" / "verify_ready.py")), str(repo), "--json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+                self.assertTrue(json.loads(r_ok.stdout)["ok"])
+
+    def test_v21_utf8_gbk_double_mojibake_blocked_in_commit_posttool_and_verify_ready(self):
+            with tempfile.TemporaryDirectory() as td:
+                repo = pathlib.Path(td) / "mojibake-repo"
+                _init_git_repo(repo)
+                readme = repo / "README.md"
+                readme.write_text("# 起始说明\n", encoding="utf-8")
+                _git(repo, "add", "README.md")
+                _git(repo, "commit", "-m", "init")
+
+                # Normal simplified Chinese must pass PostToolUse, PreToolUse commit, and verify_ready without false positives
+                readme.write_text("# 项目说明\n\n生产环境：正常中文说明，无任何乱码。\n", encoding="utf-8")
+                _git(repo, "add", "README.md")
+
+                rc_c_ok, out_c_ok, _ = self.run_wrapper(
+                    "claude-posttool",
+                    {"cwd": str(repo), "tool_name": "Edit", "tool_input": {"file_path": str(readme)}},
+                )
+                self.assertEqual(rc_c_ok, 0)
+                self.assertEqual(out_c_ok, "", out_c_ok)
+
+                rc_a_ok, out_a_ok, _ = self.run_wrapper(
+                    "agy-posttool",
+                    {"cwd": str(repo), "toolCall": {"name": "edit_file", "args": {"TargetFile": str(readme)}}},
+                )
+                self.assertEqual(rc_a_ok, 0)
+                self.assertEqual(json.loads(out_a_ok), {})
+
+                self.assert_claude_codex_allow(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git commit -m \"docs: ok\""}},
+                )
+                self.assert_agy_allow(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m \"docs: ok\""}}},
+                )
+                r_clean = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str((REPO_ROOT / "scripts" / "verify_ready.py")), str(repo), "--json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(r_clean.returncode, 0, r_clean.stdout)
+                self.assertTrue(json.loads(r_clean.stdout)["ok"])
+
+                # UTF-8 -> GBK double-encoded mojibake must be caught in PostToolUse, git commit, and verify_ready
+                readme.write_text("# production-project锛氳鍑烘兂鍋氱殑浜\n\n鏄紝涓嶅彲缂哄皯鐨勩\n", encoding="utf-8")
+                _git(repo, "add", "README.md")
+
+                for stem in ("claude-posttool", "codex-posttool"):
+                    rc_m, out_m, _ = self.run_wrapper(
+                        stem,
+                        {"cwd": str(repo), "tool_name": "Edit", "tool_input": {"file_path": str(readme)}},
+                    )
+                    self.assertEqual(rc_m, 0, out_m)
+                    obj_m = json.loads(out_m)
+                    self.assertIn("乱码", obj_m["hookSpecificOutput"]["additionalContext"])
+
+                rc_am, out_am, _ = self.run_wrapper(
+                    "agy-posttool",
+                    {"cwd": str(repo), "toolCall": {"name": "edit_file", "args": {"TargetFile": str(readme)}}},
+                )
+                self.assertEqual(rc_am, 0, out_am)
+                self.assertIn("乱码", json.loads(out_am)["overwriteResult"])
+
+                for stem in ("claude-pretool", "codex-pretool"):
+                    self.assert_claude_codex_deny(
+                        stem,
+                        {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git commit -m \"docs: bad\""}},
+                        "双重编码乱码",
+                    )
+                self.assert_agy_deny(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m \"docs: bad\""}}},
+                    "双重编码乱码",
+                )
+
+                r_bad = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str((REPO_ROOT / "scripts" / "verify_ready.py")), str(repo), "--json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(r_bad.returncode, 1, r_bad.stdout)
+                d_bad = json.loads(r_bad.stdout)
+                self.assertFalse(d_bad["ok"])
+                self.assertEqual(d_bad["checks"]["utf8_and_mojibake"]["status"], "failed")
+
+    def test_v21_destructive_git_reset_restore_blocked_on_dirty_tree_and_allowed_on_clean(self):
+            with tempfile.TemporaryDirectory() as td:
+                repo = pathlib.Path(td) / "dirty-repo"
+                _init_git_repo(repo)
+                (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+                (repo / "b.py").write_text("b = 1\n", encoding="utf-8")
+                _git(repo, "add", ".")
+                _git(repo, "commit", "-m", "init")
+
+                # Clean tree allows reset --hard and clean -fd
+                self.assert_claude_codex_allow(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD"}},
+                )
+                self.assert_agy_allow(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git clean -fd"}}},
+                )
+
+                # Make working tree dirty (unstaged tracked + staged tracked + untracked)
+                (repo / "a.py").write_text("a = 2\n", encoding="utf-8")
+                (repo / "b.py").write_text("b = 2\n", encoding="utf-8")
+                _git(repo, "add", "b.py")
+                (repo / "tmp.txt").write_text("keep\n", encoding="utf-8")
+
+                for bad_cmd in (
+                    "git reset --hard HEAD",
+                    "git checkout -- a.py",
+                    "git checkout a.py",
+                    "git restore a.py",
+                    "git clean -fd",
+                ):
+                    self.assert_claude_codex_deny(
+                        "claude-pretool",
+                        {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
+                        "未提交改动",
+                    )
+                    self.assert_claude_codex_deny(
+                        "codex-pretool",
+                        {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": bad_cmd}},
+                        "未提交改动",
+                    )
+                    self.assert_agy_deny(
+                        {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}},
+                        "未提交改动",
+                    )
+
+                # Remote -C targeting the dirty repo from another cwd also blocked
+                self.assert_agy_deny(
+                    {"cwd": td, "toolCall": {"name": "run_command", "args": {"CommandLine": f'git -C "{repo}" reset --hard'}}},
+                    "未提交改动",
+                )
+
+                # Safe commands & bypass remain allowed on dirty tree
+                for ok_cmd in (
+                    "git restore --staged b.py",
+                    "git reset --hard --help",
+                    "git clean -nd",
+                    "git checkout -b feat/safe",
+                ):
+                    self.assert_claude_codex_allow(
+                        "claude-pretool",
+                        {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": ok_cmd}},
+                    )
+                    self.assert_agy_allow(
+                        {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": ok_cmd}}},
+                    )
+
+                self.assert_agy_allow(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": "git reset --hard HEAD"}}},
+                    env_extra={"TEAM_GUARD": "off"},
+                )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
