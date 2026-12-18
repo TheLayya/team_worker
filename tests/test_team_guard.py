@@ -313,7 +313,7 @@ class TeamGuardTests(unittest.TestCase):
                     common = ["--home", str(home), "--os", target_os, "--json"]
                     rc1, r1, err1 = _run_installer(["--apply", *common])
                     self.assertEqual(rc1, 0, err1)
-                    self.assertEqual(len(r1["wrappers"]), 8)
+                    self.assertEqual(len(r1["wrappers"]), 11)
                     for w in r1["wrappers"]:
                         self.assertTrue(w.endswith(ext), w)
                         self.assertTrue(pathlib.Path(w).is_file())
@@ -341,7 +341,7 @@ class TeamGuardTests(unittest.TestCase):
 
                     rc_u, r_u, err_u = _run_installer(["--uninstall", *common])
                     self.assertEqual(rc_u, 0, err_u)
-                    self.assertEqual(len(r_u["removed_wrappers"]), 8)
+                    self.assertEqual(len(r_u["removed_wrappers"]), 11)
 
                     c_after = json.loads(claude_p.read_text(encoding="utf-8"))
                     self.assertEqual(len(c_after["hooks"]["PreToolUse"]), 1)

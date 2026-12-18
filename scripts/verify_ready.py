@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Portable pre-review / pre-commit mechanical gate for any Git repository."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+SKIP_DIRS = {
+    ".git", "node_modules", "dist", "build", "out", "vendor",
+    "venv", ".venv", "__pycache__", "coverage", ".next", "target",
+}
+SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$", re.I)
+TEXT_EXTS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
+    ".md", ".json", ".toml", ".yaml", ".yml", ".css", ".scss", ".html", ".sh", ".sql", ".vue", ".svelte",
+}
+
+
+def _git(root: pathlib.Path, args: list[str], timeout: float = 5.0) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        timeout=timeout,
+    )
+
+
+def _is_test_relpath(rel_norm: str) -> bool:
+    base = rel_norm.rsplit("/", 1)[-1]
+    return (
+        rel_norm.startswith(("tests/", "__tests__/", "test/", "spec/"))
+        or "/tests/" in rel_norm
+        or "/__tests__/" in rel_norm
+        or bool(SKIP_FILE_RE.match(base))
+    )
+
+
+def _collect_changed_files(root: pathlib.Path, base_ref: str | None) -> list[str]:
+    specs: list[list[str]] = [
+        ["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        ["diff", "--name-only", "--diff-filter=ACMR"],
+        ["ls-files", "--others", "--exclude-standard"],
+    ]
+    if base_ref:
+        specs.insert(0, ["diff", "--name-only", "--diff-filter=ACMR", f"{base_ref}...HEAD"])
+
+    files: list[str] = []
+    seen: set[str] = set()
+    for spec in specs:
+        r = _git(root, spec)
+        if r.returncode != 0:
+            continue
+        for raw in r.stdout.decode("utf-8", errors="replace").splitlines():
+            rel = raw.strip().replace("\\", "/")
+            if not rel or rel in seen:
+                continue
+            parts_low = {p.lower() for p in rel.split("/")[:-1]}
+            if parts_low & SKIP_DIRS:
+                continue
+            seen.add(rel)
+            files.append(rel)
+    return files
+
+
+def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str]]:
+    mojibake_errs: list[str] = []
+    conflict_errs: list[str] = []
+    specs = [["diff", "--cached", "-U0"], ["diff", "-U0"]]
+    if base_ref:
+        specs.insert(0, ["diff", "-U0", f"{base_ref}...HEAD"])
+
+    for spec in specs:
+        r = _git(root, spec)
+        if r.returncode != 0:
+            continue
+        cur_file = ""
+        for raw in r.stdout.decode("utf-8", errors="replace").splitlines():
+            if raw.startswith("+++ "):
+                target = raw[4:].strip().strip('"')
+                cur_file = target[2:] if target.startswith("b/") else ("" if target == "/dev/null" else target)
+                continue
+            if not raw.startswith("+") or raw.startswith("+++") or not cur_file:
+                continue
+            added = raw[1:]
+            if re.match(r"^(?:<{7}(?:\s|$)|={7}$|>{7}(?:\s|$))", added):
+                conflict_errs.append(f"{cur_file}: conflict marker found")
+                continue
+            is_test = _is_test_relpath(cur_file.lower())
+            if not is_test:
+                if "\ufffd" in added:
+                    mojibake_errs.append(f"{cur_file}: U+FFFD replacement character in added diff")
+                elif re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", added):
+                    mojibake_errs.append(f"{cur_file}: CJK-adjacent ??? mojibake in added diff")
+    return mojibake_errs, conflict_errs
+
+
+def _find_local_bin(root: pathlib.Path, name: str) -> str | None:
+    exe_names = (f"{name}.cmd", name) if os.name == "nt" else (name,)
+    for sub in (".", "frontend", "web"):
+        for exe in exe_names:
+            cand = root / sub / "node_modules" / ".bin" / exe
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
+    root = pathlib.Path(project_dir).resolve()
+    top = _git(root, ["rev-parse", "--show-toplevel"])
+    if top.returncode != 0:
+        return {
+            "ok": False,
+            "project_root": str(root),
+            "error": "Not a git repository",
+            "checks": {},
+        }
+    repo_root = pathlib.Path(top.stdout.decode("utf-8", errors="ignore").strip())
+    changed = _collect_changed_files(repo_root, base_ref)
+
+    checks: dict[str, dict] = {}
+
+    # 1. UTF-8 & mojibake (diff added lines + untracked text files + strict UTF-8 decode)
+    moj_errs, conf_errs = _check_diff_added_lines(repo_root, base_ref)
+    for rel in changed:
+        fpath = repo_root / rel
+        if not fpath.is_file() or fpath.stat().st_size > 500_000:
+            continue
+        if fpath.suffix.lower() in TEXT_EXTS:
+            try:
+                raw_text = fpath.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                moj_errs.append(f"{rel}: invalid UTF-8 ({exc.reason})")
+                continue
+            # Also scan untracked/new text files not yet in git diff
+            if not _is_test_relpath(rel.lower()):
+                if "\ufffd" in raw_text:
+                    moj_errs.append(f"{rel}: contains U+FFFD replacement character")
+                elif re.search(r"[\u4e00-\u9fff]\?{3,}|\?{3,}[\u4e00-\u9fff]", raw_text):
+                    moj_errs.append(f"{rel}: contains CJK-adjacent ??? mojibake")
+    moj_errs = list(dict.fromkeys(moj_errs))
+    checks["utf8_and_mojibake"] = {"status": "failed" if moj_errs else "passed", "errors": moj_errs}
+
+    # 2. Conflicts & git diff --check
+    for spec in (["diff", "--cached", "--check"], ["diff", "--check"]):
+        rc_chk = _git(repo_root, spec)
+        if rc_chk.returncode != 0:
+            for ln in rc_chk.stdout.decode("utf-8", errors="replace").splitlines():
+                if ln.strip():
+                    conf_errs.append(ln.strip())
+    conf_errs = list(dict.fromkeys(conf_errs))
+    checks["conflicts_and_whitespace"] = {"status": "failed" if conf_errs else "passed", "errors": conf_errs}
+
+    # 3. Language compile / fast lint
+    lang_errs: list[str] = []
+    lang_notes: list[str] = []
+    py_files = [repo_root / r for r in changed if r.lower().endswith(".py") and (repo_root / r).is_file()]
+    go_changed = any(r.lower().endswith(".go") for r in changed)
+    ts_changed = any(r.lower().endswith((".ts", ".tsx")) for r in changed)
+
+    for py_p in py_files:
+        if py_p.stat().st_size > 500_000:
+            continue
+        rel = str(py_p.relative_to(repo_root)).replace("\\", "/")
+        try:
+            src = py_p.read_bytes().decode("utf-8")
+            compile(src, rel, "exec")
+        except SyntaxError as exc:
+            lang_errs.append(f"{rel}:{exc.lineno}: Python SyntaxError ({exc.msg})")
+        except UnicodeDecodeError:
+            pass
+
+    ruff_bin = shutil.which("ruff")
+    if ruff_bin and py_files and any((repo_root / c).is_file() for c in ("pyproject.toml", "ruff.toml", ".ruff.toml")):
+        rr = subprocess.run(
+            [ruff_bin, "check", "--preview", "--quiet", "--select", "E9,F63,F7,F82,E303,W391", *[str(p) for p in py_files]],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10.0,
+        )
+        if rr.returncode != 0:
+            lang_errs.extend(ln.strip() for ln in rr.stdout.splitlines()[:5] if ln.strip())
+    elif py_files:
+        lang_notes.append("ruff check skipped (no tool or ruff config)")
+
+    if go_changed:
+        go_bin = shutil.which("go")
+        go_dir = repo_root / "backend" if (repo_root / "backend" / "go.mod").is_file() else repo_root
+        if go_bin and (go_dir / "go.mod").is_file():
+            gr = subprocess.run(
+                [go_bin, "vet", "./..."],
+                cwd=str(go_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30.0,
+            )
+            if gr.returncode != 0:
+                lang_errs.extend(ln.strip() for ln in (gr.stderr or gr.stdout).splitlines()[:5] if ln.strip())
+        else:
+            lang_notes.append("go vet skipped (go toolchain or go.mod absent)")
+
+    if ts_changed:
+        tsc_bin = _find_local_bin(repo_root, "tsc") or shutil.which("tsc")
+        ts_dir = None
+        for cand in (repo_root, repo_root / "frontend", repo_root / "web"):
+            if (cand / "tsconfig.json").is_file():
+                ts_dir = cand
+                break
+        if tsc_bin and ts_dir:
+            tr = subprocess.run(
+                [tsc_bin, "--noEmit"],
+                cwd=str(ts_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30.0,
+            )
+            if tr.returncode != 0:
+                lang_errs.extend(ln.strip() for ln in (tr.stdout or tr.stderr).splitlines()[:5] if ln.strip())
+        else:
+            lang_notes.append("tsc --noEmit skipped (tsc or tsconfig.json absent)")
+
+    lang_status = "failed" if lang_errs else ("passed" if (py_files or go_changed or ts_changed) else "skipped")
+    checks["compile_and_lint"] = {"status": lang_status, "errors": lang_errs, "notes": lang_notes}
+
+    # 4. Frontend bundle sync check
+    fe_errs: list[str] = []
+    fe_src = any(
+        re.match(r"^(?:frontend|web)/src/.*\.(?:ts|tsx|js|jsx|css|scss|vue|svelte)$", r, re.I)
+        for r in changed
+    )
+    if fe_src:
+        ls = _git(repo_root, ["ls-files", "backend/static/console", "backend/static/assets", "static/dist"])
+        tracked_bundles = [
+            ln.strip() for ln in ls.stdout.decode("utf-8", errors="ignore").splitlines()
+            if ln.strip().lower().endswith((".js", ".css", ".mjs"))
+        ]
+        if tracked_bundles and not any(
+            r.lower().startswith(("backend/static/console/", "backend/static/assets/", "static/dist/"))
+            for r in changed
+        ):
+            fe_errs.append("frontend/web src modified while tracked static bundle directories were not updated")
+    checks["frontend_bundle_sync"] = {"status": "failed" if fe_errs else "passed", "errors": fe_errs}
+
+    # 5. Audit artifact clutter check
+    clutter_errs: list[str] = []
+    for r in changed:
+        r_low = r.lower()
+        base = r_low.rsplit("/", 1)[-1]
+        if (
+            base.startswith("sha256sums")
+            or r_low.startswith(("docs/reports/", "evidence/"))
+            or "/docs/reports/" in r_low
+            or "/evidence/" in r_low
+            or re.match(r"^(?:report|evidence|status|acceptance|signoff)-.*\.md$", base)
+        ):
+            clutter_errs.append(f"{r}: forbidden audit artifact / process report")
+    checks["audit_artifacts"] = {"status": "failed" if clutter_errs else "passed", "errors": clutter_errs}
+
+    ok = all(v["status"] != "failed" for v in checks.values())
+    return {
+        "ok": ok,
+        "project_root": str(repo_root),
+        "changed_files_count": len(changed),
+        "checks": checks,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Pre-review / pre-commit mechanical quality verification.")
+    parser.add_argument("project_dir", nargs="?", default=".", help="Git repository path (default: .)")
+    parser.add_argument("--base", default="", help="Optional base git ref to include committed branch diff")
+    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    args = parser.parse_args(argv)
+
+    res = verify_repo(args.project_dir, args.base or None)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        tag = "READY" if res["ok"] else "BLOCKED"
+        print(f"[VERIFY-READY] {tag} ({res.get('changed_files_count', 0)} changed files in {res['project_root']})")
+        for name, info in res.get("checks", {}).items():
+            print(f"  - {name}: {info['status']}")
+            for err in info.get("errors", []):
+                print(f"      * {err}")
+            for note in info.get("notes", []):
+                print(f"      note: {note}")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

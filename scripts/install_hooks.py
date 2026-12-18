@@ -15,16 +15,22 @@ import sys
 ALL_HOSTS = ("claude", "codex", "antigravity")
 CLAUDE_EVENTS = (
     ("PreToolUse", "Bash|PowerShell|Write|Edit|MultiEdit", "claude-pretool"),
+    ("PostToolUse", "Write|Edit|MultiEdit", "claude-posttool"),
     ("SessionStart", None, "claude-session"),
     ("SubagentStart", None, "claude-subagent"),
 )
 CODEX_EVENTS = (
     ("PreToolUse", None, "codex-pretool"),
+    ("PostToolUse", None, "codex-posttool"),
     ("SessionStart", None, "codex-session"),
     ("SubagentStart", None, "codex-subagent"),
 )
 AGY_PRETOOL_MATCHER = (
     "run_command|write_file|edit_file|write_to_file|"
+    "replace_file_content|multi_replace_file_content"
+)
+AGY_POSTTOOL_MATCHER = (
+    "write_file|edit_file|write_to_file|"
     "replace_file_content|multi_replace_file_content"
 )
 
@@ -113,6 +119,7 @@ def _wrapper_specs(hosts: list[str]) -> list[tuple[str, str, str]]:
             specs.append((stem, "codex", ev))
     if "antigravity" in hosts:
         specs.append(("agy-pretool", "antigravity", "PreToolUse"))
+        specs.append(("agy-posttool", "antigravity", "PostToolUse"))
         specs.append(("agy-session", "antigravity", "SessionStart"))
     return specs
 
@@ -274,12 +281,19 @@ def _sync_antigravity(
     data, existed = _read_json_dict(cfg_path)
     if apply_mode:
         pre_cmd = _format_cmd_path(install_dir / f"agy-pretool{ext}", target_os)
+        post_cmd = _format_cmd_path(install_dir / f"agy-posttool{ext}", target_os)
         ses_cmd = _format_cmd_path(install_dir / f"agy-session{ext}", target_os)
         data["team-guard"] = {
             "PreToolUse": [
                 {
                     "matcher": AGY_PRETOOL_MATCHER,
                     "hooks": [{"type": "command", "command": pre_cmd, "timeout": 10}],
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": AGY_POSTTOOL_MATCHER,
+                    "hooks": [{"type": "command", "command": post_cmd, "timeout": 10}],
                 }
             ],
             "SessionStart": [
@@ -338,6 +352,12 @@ def _check_host_status(
         and any(_is_team_guard_entry(it) for it in tg["PreToolUse"])
         and (install_dir / f"agy-pretool{ext}").is_file()
     )
+    post_ok = (
+        isinstance(tg, dict)
+        and isinstance(tg.get("PostToolUse"), list)
+        and any(_is_team_guard_entry(it) for it in tg["PostToolUse"])
+        and (install_dir / f"agy-posttool{ext}").is_file()
+    )
     ses_ok = (
         isinstance(tg, dict)
         and isinstance(tg.get("SessionStart"), list)
@@ -347,6 +367,8 @@ def _check_host_status(
     missing = []
     if not pre_ok:
         missing.append("PreToolUse")
+    if not post_ok:
+        missing.append("PostToolUse")
     if not ses_ok:
         missing.append("SessionStart")
     info["missing_events"] = missing
@@ -453,7 +475,6 @@ def run_installer(args: argparse.Namespace) -> dict:
                 result["hosts"][h] = _sync_antigravity(cfg_p, install_dir, ext, target_os, True, backup_dir)
         return result
 
-    # mode == "uninstall"
     for h in hosts:
         cfg_p = _host_config_path(home, h)
         if h in ("claude", "codex"):
