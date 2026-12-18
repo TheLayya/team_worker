@@ -103,12 +103,12 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 | [scripts/install_hooks.py](scripts/install_hooks.py) | 为 Claude Code、Codex、Antigravity 安装 / 检查 / 卸载可选的工程红线 Hook | `python scripts/install_hooks.py --apply` / `--check` / `--uninstall`；`TEAM_GUARD=off` 旁路 |
 | [scripts/verify_ready.py](scripts/verify_ready.py) | 独立审前 / 提交前 6 项机检：BOM/UTF-8 与 GBK 双重乱码（源码与测试一视同仁）、冲突标记、语法/JSON/编译与本地 `oxfmt`/`oxlint`、前端静态产物同步、禁用审计产物，以及第 6 项 `test_integrity`（防新增未标注 test skip / `@ts-nocheck`） | `python -X utf8 -B scripts/verify_ready.py [dir] [--base <ref>] --json` |
 
-### 可选：工程红线 Hook（`hooks/`，v3.0）
+### 可选：工程红线 Hook（`hooks/`，v3.1）
 
 `hooks/team_guard.py`、`scripts/verify_ready.py` 与 `scripts/install_hooks.py` 可选启用，为 Claude Code、Codex、Antigravity 提供统一的 `PreToolUse`、`PostToolUse` 与 `SessionStart` / `SubagentStart` 护栏，安装器只在检测到的宿主上生成 wrapper，不改动既有用户 Hook：
 
 - **统一 UTF-8 无 BOM 写入**：拦截 Windows PowerShell 的 `Set-Content`、`Out-File`、`Add-Content` 写代码或文档，统一使用 UTF-8 无 BOM（纯 LF）写入，避免引入 BOM 或 GBK 乱码。
-- **源码与测试一视同仁的质量门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件统一检查 UTF-8 BOM、UTF-8→GBK 双重编码乱码、JSON 语法、Python 语法/冲突标记、本地 `oxfmt`/`oxlint`（及 `ruff`/`gofmt`/`biome`/`eslint`，可用 `TEAM_GUARD_AUTOFIX=off` 关闭自动格式化）与前端受跟踪静态产物同步；刻意构造的乱码测试夹具支持行级 `team-guard: allow-mojibake`。
+- **源码与测试一视同仁的质量门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件统一检查 UTF-8 BOM、UTF-8→GBK 双重编码乱码、JSON 语法、Python 语法/冲突标记、本地 `oxfmt`/`oxlint`（及 `ruff`/`gofmt`/`biome`/`eslint`，可用 `TEAM_GUARD_AUTOFIX=off` 关闭自动格式化）与前端受跟踪静态产物同步；v3.1 新增基于 `gb18030 -> utf-8` 往返算法校验的短 UI 中文乱码拦截（对简/繁/日文零误报，直接还原疑似原词），刻意构造的乱码测试夹具支持行级 `team-guard: allow-mojibake`。
 - **防奖赏作弊（Reward Hacking）与 Git 安全**（参考 `karanb192/claude-code-hooks`）：拦截 `git commit --no-verify` / `-n`、裸 `git push --force` / `-f`、`main`/`master` 强推、脏工作区破坏性 `git reset --hard` / `checkout --` / `restore` / `clean -f`，以及未标注 `team-guard: allow-skip` 的新增 test skip / `@ts-nocheck`（对应 `verify_ready.py` 第 6 项 `test_integrity`）。
 - **防高危绕过与误操作**：禁止用 `sqlite3`/`psql`/`mysql` 裸写加密或鉴权敏感字段、拦截命令行转义破坏控制字符（`\a`/`\b`）导致的截断、拦住计划外形式审计产物与多层嵌套派单。
 - **隐私安全本地遥测与统计**（参考 `disler/claude-code-hooks-multi-agent-observability`）：本地记录命中规则与耗时分位，默认不记录敏感路径、命令或提示词正文；可随时用 `--stats` 查看或重置。

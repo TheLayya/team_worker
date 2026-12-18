@@ -267,6 +267,34 @@ def _is_test_relpath(rel_norm: str) -> bool:
 GBK_MOJIBAKE_RE = re.compile(
     r"(?:锛[氱氳紝€Œ锛]|銆[傦€]|鐨[勨殑勪€]|鏄[€]|涓[嶅€]|鍙[€]|璇[达疯€]|鎴[戠戝€]|浠[ュ€]|鏈[€]|闇[€]|閲[嶅€])"
 )
+NON_ASCII_CHUNK_RE = re.compile(r"[^\x00-\x7f]{3,}")
+
+
+def _detect_gbk_roundtrip_mojibake(line: str) -> str | None:
+    for m in NON_ASCII_CHUNK_RE.finditer(line):
+        ch = m.group(0)[:300]
+        n = len(ch)
+        for i in range(0, n - 2):
+            for w in (3, 4, 6):
+                j = i + w
+                if j > n:
+                    continue
+                sub = ch[i:j]
+                if "\ufffd" in sub:
+                    continue
+                try:
+                    raw = sub.encode("gb18030")
+                    if len(raw) < 6 or len(raw) % 3 != 0:
+                        continue
+                    dec = raw.decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+                if len(dec) >= 2 and all(
+                    ("\u3000" <= c <= "\u9fff") or ("\uff00" <= c <= "\uffef") or ("\u2000" <= c <= "\u206f")
+                    for c in dec
+                ):
+                    return f"{sub} -> {dec}"
+    return None
 
 
 def _check_bytes_bom(raw: bytes) -> str | None:
@@ -287,6 +315,9 @@ def _check_text_mojibake(text: str) -> str | None:
             return "存在紧邻中文的连续 `???` 编码乱码"
         if GBK_MOJIBAKE_RE.search(line):
             return "存在 UTF-8→GBK 双重编码乱码（请以纯 UTF-8 重写，勿用 GBK 管道/Set-Content）"
+        rt = _detect_gbk_roundtrip_mojibake(line)
+        if rt:
+            return f"疑似存在 UTF-8→GBK 双重编码乱码（{rt}，请以纯 UTF-8 重写或标注 {ALLOW_MOJIBAKE_MARK}）"
     return None
 
 

@@ -1414,5 +1414,79 @@ class TeamGuardTests(unittest.TestCase):
             self.assertEqual(rst.returncode, 0)
             self.assertFalse(ev_file.exists())
 
+    def test_short_ui_label_gb18030_roundtrip_mojibake_caught(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "ui-label-repo"
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "seed.tsx").write_text("export const ok = 1;\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            # Short UI labels corrupted via UTF-8 -> GB18030 (zero U+FFFD, missed by static bigrams) must be caught
+            target = repo / "src" / "menu.tsx"
+            for orig, expected_rec in (
+                ("管理后台", "管理"),
+                ("个人中心", "个人"),
+                ("渠道错误", "渠道"),
+                ("代理分销", "代理"),
+                ("登录失败", "登录"),
+            ):
+                corrupted = orig.encode("utf-8").decode("gb18030", errors="replace")
+                target.write_text(f'export const LABEL = "{corrupted}";\n', encoding="utf-8")
+                _git(repo, "add", "src/menu.tsx")
+
+                rc_p, out_p, _ = self.run_wrapper(
+                    "claude-posttool",
+                    {"cwd": str(repo), "tool_name": "Edit", "tool_input": {"file_path": str(target)}},
+                )
+                self.assertEqual(rc_p, 0, out_p)
+                ctx_p = json.loads(out_p)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn(expected_rec, ctx_p)
+
+                self.assert_claude_codex_deny(
+                    "claude-pretool",
+                    {"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": 'git commit -m "bad label"'}},
+                    expected_rec,
+                )
+                self.assert_agy_deny(
+                    {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "bad label"'}}},
+                    expected_rec,
+                )
+                r_v = subprocess.run(
+                    [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertEqual(r_v.returncode, 1, r_v.stdout)
+                d_v = json.loads(r_v.stdout)
+                self.assertEqual(d_v["checks"]["utf8_and_mojibake"]["status"], "failed")
+                self.assertIn(expected_rec, "\n".join(d_v["checks"]["utf8_and_mojibake"]["errors"]))
+
+            # Clean Simplified Chinese, Traditional Chinese, and Japanese must all pass with 0 false positives
+            clean_txt = (
+                'export const SIMP = "管理后台、个人中心、渠道错误、代理分销、登录失败";\n'
+                'export const TRAD = "管理後台、個人中心、帳戶餘額不足、登入失敗、設定已儲存";\n'
+                'export const JPN = "サーバー設定とユーザー管理画面でログイン成功しました";\n'
+            )
+            target.write_text(clean_txt, encoding="utf-8")
+            _git(repo, "add", "src/menu.tsx")
+            self.assert_claude_codex_allow(
+                "claude-posttool",
+                {"cwd": str(repo), "tool_name": "Edit", "tool_input": {"file_path": str(target)}},
+            )
+            self.assert_agy_allow(
+                {"cwd": str(repo), "toolCall": {"name": "run_command", "args": {"CommandLine": 'git commit -m "clean cjk"'}}},
+            )
+            r_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+            self.assertTrue(json.loads(r_ok.stdout)["ok"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

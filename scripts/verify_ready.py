@@ -19,6 +19,7 @@ SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d
 GBK_MOJIBAKE_RE = re.compile(
     r"(?:锛[氱氳紝€Œ锛]|銆[傦€]|鐨[勨殑勪€]|鏄[€]|涓[嶅€]|鍙[€]|璇[达疯€]|鎴[戠戝€]|浠[ュ€]|鏈[€]|闇[€]|閲[嶅€])"
 )
+NON_ASCII_CHUNK_RE = re.compile(r"[^\x00-\x7f]{3,}")
 ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
 ALLOW_SKIP_MARK = "team-guard: allow-skip"
 TEST_SKIP_RE = re.compile(
@@ -86,6 +87,33 @@ def _check_bytes_bom(raw: bytes) -> str | None:
     return None
 
 
+def _detect_gbk_roundtrip_mojibake(line: str) -> str | None:
+    for m in NON_ASCII_CHUNK_RE.finditer(line):
+        ch = m.group(0)[:300]
+        n = len(ch)
+        for i in range(0, n - 2):
+            for w in (3, 4, 6):
+                j = i + w
+                if j > n:
+                    continue
+                sub = ch[i:j]
+                if "\ufffd" in sub:
+                    continue
+                try:
+                    raw = sub.encode("gb18030")
+                    if len(raw) < 6 or len(raw) % 3 != 0:
+                        continue
+                    dec = raw.decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    continue
+                if len(dec) >= 2 and all(
+                    ("\u3000" <= c <= "\u9fff") or ("\uff00" <= c <= "\uffef") or ("\u2000" <= c <= "\u206f")
+                    for c in dec
+                ):
+                    return f"{sub} -> {dec}"
+    return None
+
+
 def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
     for line in text.splitlines():
         if ALLOW_MOJIBAKE_MARK in line:
@@ -96,6 +124,9 @@ def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
             return f"{rel}: CJK-adjacent ??? mojibake in {scope}"
         if GBK_MOJIBAKE_RE.search(line):
             return f"{rel}: UTF-8-to-GBK double-encoding mojibake in {scope}"
+        rt = _detect_gbk_roundtrip_mojibake(line)
+        if rt:
+            return f"{rel}: UTF-8-to-GBK roundtrip mojibake ({rt}) in {scope}"
     return None
 
 

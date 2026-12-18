@@ -162,12 +162,12 @@ Windows PowerShell 用 `& '<Skill绝对路径>\run.cmd' project [项目目录]`�
 
 公开发行快照不附内部安装、知识库与 CI 脚本；工程红线 Hook 见 `hooks/`，包内自检用随包测试与 `quick_validate`。
 
-## team-guard v3.0 工程红线 Hook（可选）
+## team-guard v3.1 工程红线 Hook（可选）
 
 `hooks/team_guard.py`、`scripts/verify_ready.py` 与 `scripts/install_hooks.py` 为 Claude Code、Codex、Antigravity 提供统一的 `PreToolUse`、`PostToolUse` 与 `SessionStart` / `SubagentStart` 拦截和上下文注入：
 
 - **写入编码保护**：拦 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档，统一 UTF-8 无 BOM 纯 LF。
-- **源码与测试统一门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件一视同仁检查 BOM、UTF-8→GBK 双重乱码、JSON 语法、本地 `oxfmt`/`oxlint` 及前端静态产物同步；刻意构造的测试夹具支持行级 `team-guard: allow-mojibake`。
+- **源码与测试统一门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件一视同仁检查 BOM、UTF-8→GBK 双重乱码、JSON 语法、本地 `oxfmt`/`oxlint` 及前端静态产物同步；v3.1 新增基于 `gb18030 -> utf-8` 往返算法校验的短 UI 中文乱码拦截（对简/繁/日文零误报，直接还原疑似原词），刻意构造的测试夹具支持行级 `team-guard: allow-mojibake`。
 - **防奖赏作弊与 Git 安全**（参考 `karanb192/claude-code-hooks`）：拦 `--no-verify`/`-n`、裸 `--force`/`-f`、`main`/`master` 强推、脏工作区破坏性 `reset`/`checkout --`/`restore`/`clean -f`，以及未标注 `team-guard: allow-skip` 的新增 test skip / `@ts-nocheck`（对应 `verify_ready.py` 第 6 项 `test_integrity`）。
 - **防高危绕过与隐私安全遥测**（参考 `disler/claude-code-hooks-multi-agent-observability`）：禁止用 `sqlite3`/`psql`/`mysql` 裸写敏感字段、拦控制字符截断（`\a`/`\b`）；本地遥测默认不记敏感路径、命令或提示词正文，可用 `--stats` 查看与重置；会话启动自动注入 `AGENTS.md` / `PRODUCT-STATUS.md`（模板见 `templates/`）与代码地图。
 
