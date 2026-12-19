@@ -3,6 +3,20 @@ name: production-project
 description: '面向 AI 编码团队的开源工程技能套件，聚焦真实写代码、排障、前端防踩坑、真机 QA、五轴评审、安全迁移与生产上线。用户说“帮我做个功能”“修这个 bug”“评审这个 Diff”“跑真机验收”“做数据迁移”“准备上线部署”或“先调研方案，别改代码”时使用。'
 ---
 
+## 第 0 步：先按「规模 × 风险（Size × Stakes）」选路线
+
+动手前先判断两轴：**改多大 / 需求有多清晰** × **改错有多疼**。参考 [`bmad-code-org/BMAD-METHOD`](https://github.com/bmad-code-org/BMAD-METHOD)、[`obra/superpowers`](https://github.com/obra/superpowers)、[`garrytan/gstack`](https://github.com/garrytan/gstack) 与 [`addyosmani/agent-skills`](https://github.com/addyosmani/agent-skills)：
+
+| 路线 | 适用场景 | 最小动作与人数 | 是否拉团队 / 独立评审 |
+| --- | --- | --- | --- |
+| **直办 Direct** | 需求明确且**低风险**（改文案、修样式、用户已定改法的小修、默认值明显的单文件小脚本） | 1 人直接改码 + 跑最小验证，报清默认取值 | **否**（不写规格文档，不拉团队/子代理） |
+| **单人聚焦 Focused Build** | 单一连贯功能、根因未知的 bug、或任一**高风险**改动 | 先钉最小规格或 ≤60s 只读探测，1 人垂直闭环实现与测试 | 功能/高风险改动需 1 位独立上下文看 Diff |
+| **多岗团队 Team** | 2+ 个无共享状态独立子域、多端新项目、或需 QA/发布联验的切换上线 | 先对齐契约与写集隔离，按需拉对应岗位 | **按需拉岗**（`init_team.py` 仅在此路线使用） |
+
+- **高风险覆盖（Stakes Override）**：哪怕只有 2 行改动，只要涉及鉴权/权限、资金/账本、数据库迁移、删除级联、线上写或跨模块共享契约，**禁止走直办**，至少走单人聚焦 + 独立评审（及备份/回滚预案）。
+- **中途升档（Step-Up Mid-Task）**：直办途中一旦发现隐藏耦合、未明契约或多模块牵连，立即停手明说，升档到单人聚焦或多岗团队，不硬糊弄。
+- `init_team.py` 仅在需要「多岗团队」时再初始化，小改无需拉团队。
+
 # 开发优先：8 项模块化工程 Skill 主入口
 
 本套件聚焦**真实软件开发与可验证交付**。接到任务后，按场景优先激活 [`skills/`](skills/) 下对应的零依赖工程 Skill（上游开源致谢与 MIT/Apache-2.0 许可证见 [`skills/UPSTREAM.md`](skills/UPSTREAM.md)）：
@@ -28,6 +42,8 @@ python scripts/install_dev_skills.py --uninstall             # 仅卸下受管 S
 ```
 
 ## 团队一键初始化
+
+仅在需要「多岗团队（Team）」协作时再初始化；日常小改走「直办 Direct」即可，无需拉团队。
 
 [`agents/`](agents/) 提供 8 个零依赖通用岗位子代理模板与说明（[`agents/README.md`](agents/README.md)）：`core` 预设 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外含 `ux`、`infra` 共 8 岗。一条命令同时安装工程 Skill 并生成多宿主子代理（Claude Code：`.claude/agents/<role>.md`；Codex CLI：`.codex/agents/<role>.toml`，其中 `reviewer` 固定 `sandbox_mode = "read-only"` 且不硬编码模型名；通用宿主：`.agents/agents/<role>.md`；多 Bot 宿主按 `bot.json` 动态扫描缺失岗位并支持 `--sync-bots`，不覆盖已有 `SOUL.md`）：
 

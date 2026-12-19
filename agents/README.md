@@ -2,6 +2,12 @@
 
 This directory provides portable, zero-dependency engineering role definitions used by `scripts/init_team.py` to bootstrap a complete AI development team across coding hosts.
 
+## When to Use a Team (Size × Stakes)
+
+- **Direct (no team needed)**: Clear, low-risk edits (typos, copy/style tweaks, user-scoped small fixes, standalone single-file scripts with obvious defaults) go straight to implementation and minimal verification — **do not spin up subagents or a team**.
+- **Focused Build (1 builder + independent reviewer for feature/high-stakes)**: Single cohesive capability, root-cause-unknown bugs, or **any high-stakes change** (auth, billing, migrations, delete cascades, production writes, shared contracts — even a 2-line diff).
+- **Team (invoke only needed roles)**: 2+ independent subdomains with zero shared state, multi-surface greenfield projects, or cutovers/launches requiring QA and shipping probes. If a Direct task exposes hidden coupling mid-flight, stop and step up.
+
 ## Team Presets
 
 | Preset | Roles Included | Best For |

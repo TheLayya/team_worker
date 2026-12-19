@@ -58,6 +58,7 @@ DEF_RE = re.compile(
 
 UNIVERSAL_INJECTION = (
     "[TEAM-GUARD] 工程执行红线：\n"
+    "0. 先按「规模/清晰度 × 风险（Size × Stakes）」定路线：需求明确且低风险的小改/单文件脚本走「直办」（直接改完自验，禁起子代理/上团队/写规格书）；单一能力、根因未明 Bug 或碰鉴权/资金/迁库/删除级联/线上写/共享契约的高风险改动（哪怕仅 2 行）走「单人聚焦」闭环+独立 Diff 评审；仅存在 2+ 个无共享状态独立子域或大型多端/切流上线才按需拉「多岗团队」；途中发现隐雷或范围扩大立刻停下明说升档；\n"
     "1. 直接在目标工作区改代码并跑项目原生测试（pytest / go test / npm test / playwright），"
     "严禁生成 SHA256SUMS、docs/reports/、evidence/ 过程报告或跑 dispatch_check / evidence_lint；\n"
     "2. 先查复用，按职责拆深模块与窄接口（不按行数硬拆，不造纯透传 helper，有两个真实实现或外部边界才建接缝），提交前自简化 Diff；\n"

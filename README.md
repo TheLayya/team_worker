@@ -6,6 +6,20 @@
 
 [30 秒安装](#30-秒跨平台安装) · [团队一键初始化](#团队一键初始化) · [8 项工程 Skill](#8-项模块化工程-skill) · [team-guard v4.0](#team-guard-v40-与-7-项提交前机检) · [附录：可选辅助工具](#附录可选辅助工具)
 
+## 先按「规模 × 风险（Size × Stakes）」选路线
+
+不是所有任务都需要拉团队或写规格文档。先按 **规模 × 风险** 分流（参考 [`BMAD-METHOD`](https://github.com/bmad-code-org/BMAD-METHOD)、[`superpowers`](https://github.com/obra/superpowers)、[`gstack`](https://github.com/garrytan/gstack) 与 [`agent-skills`](https://github.com/addyosmani/agent-skills)）：
+
+| 路线 | 适用场景 | 执行方式 |
+| --- | --- | --- |
+| **直办 Direct** | 需求明确且低风险（文案、样式、小修、单文件小脚本） | 1 人直接实现 + 最小验证，**不写规格文档、不拉团队** |
+| **单人聚焦 Focused Build** | 单一连贯功能、根因未知 bug、或任一高风险改动 | 最小规格 / ≤60s 只读探测，1 人垂直闭环 + 独立评审 |
+| **多岗团队 Team** | 2+ 个独立子域、多端新项目、或需 QA/发布联验 | 按需调用 `init_team.py` 拉对应岗位 |
+
+- **高风险覆盖（Stakes Override）**：涉及鉴权/资金/迁库/删除级联/线上写/共享契约，哪怕 2 行改动也禁止直办，必须走独立评审。
+- **中途升档（Step-Up Mid-Task）**：直办途中若发现隐藏耦合或未明契约，立即停手升档。
+- **`init_team.py` 仅在需要「多岗团队」时再初始化**，日常小改直接动手即可。
+
 | AI 编码常见翻车点 | 加载本套件后如何兜底 |
 | --- | --- |
 | 不看仓库和契约直接开写，改完丢字段或漏边界 | `spec-before-code`：先钉住用户入口、状态矩阵、跨视图口径与保字段/删除级联 |
@@ -44,6 +58,8 @@ python scripts/install_dev_skills.py --uninstall
 > 不想安装到全局目录？也可以直接把 [`SKILL.md`](SKILL.md) 或对应 `skills/<name>/SKILL.md` 的内容交给你的编程助手读取。
 
 ## 团队一键初始化
+
+仅在需要「多岗团队（Team）」协作时再运行；小改走「直办 Direct」，无需拉团队。
 
 想要一次配齐 **8 项工程 Skill + 多岗位子代理**？使用 [`scripts/init_team.py`](scripts/init_team.py) 搭配 [`agents/`](agents/) 下的 8 个通用岗位模板（说明见 [`agents/README.md`](agents/README.md)）：`core` 预设包含 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外包含 `ux` 与 `infra` 共 8 岗。
 
