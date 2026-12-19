@@ -1726,5 +1726,135 @@ class TeamGuardTests(unittest.TestCase):
             self.assertEqual(r_p.returncode, 0, r_p.stdout)
             self.assertEqual(json.loads(r_p.stdout)["checks"]["error_swallowing_risks"]["status"], "passed")
 
+    def test_fake_exclusion_list_blocked_and_assertion_retention_warn(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("team_guard_excl_test", GUARD)
+        guard_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(guard_mod)
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "excl-repo"
+            _init_git_repo(repo)
+            (repo / "tests").mkdir()
+            (repo / "src").mkdir()
+            test_file = repo / "tests" / "test_guard.py"
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "}\n\n"
+                "def test_ok():\n"
+                "    assert 1 == 1\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "app.py").write_text(
+                "EXCLUSIONS = {\n"
+                "    'demo.py',\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            r_init = _git(repo, "commit", "--no-verify", "-m", "init")
+            self.assertEqual(r_init.returncode, 0, r_init.stdout + r_init.stderr)
+
+            # 1) Adding a real module into test EXCLUSIONS must be blocked by both team_guard and verify_ready
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "    'services/new_billing.py',\n"
+                "}\n\n"
+                "def test_ok():\n"
+                "    assert 1 == 1\n",
+                encoding="utf-8",
+            )
+            # Non-test file adding to EXCLUSIONS must NOT false-positive
+            (repo / "src" / "app.py").write_text(
+                "EXCLUSIONS = {\n"
+                "    'demo.py',\n"
+                "    'demo2.py',\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            err = guard_mod._check_staged_commit(repo)
+            self.assertIsNotNone(err)
+            self.assertIn("排除/豁免名单", err)
+            self.assertNotIn("src/app.py", err)
+
+            r_vr = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_vr.returncode, 1, r_vr.stdout)
+            d_vr = json.loads(r_vr.stdout)
+            self.assertEqual(d_vr["checks"]["test_integrity"]["status"], "failed")
+            self.assertTrue(any("exclusion-list" in e for e in d_vr["checks"]["test_integrity"]["errors"]))
+
+            # 2) Single-line EXCLUSIONS.add(...) must also be blocked
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "}\n"
+                "EXCLUSIONS.add('services/sneaky.py')\n\n"  # team-guard: allow-exclusion
+                "def test_ok():\n"
+                "    assert 1 == 1\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            err_mut = guard_mod._check_staged_commit(repo)
+            self.assertIsNotNone(err_mut)
+            self.assertIn("排除/豁免名单", err_mut)
+
+            # 3) Explicit exemption allows exclusion entry
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "    'services/approved.py',  # team-guard: allow-exclusion\n"
+                "}\n\n"
+                "def test_ok():\n"
+                "    assert 1 == 1\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            self.assertIsNone(guard_mod._check_staged_commit(repo))
+
+            # 4) Assertion retention non-blocking warn when assertions are removed with 0 added
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "    'services/approved.py',  # team-guard: allow-exclusion\n"
+                "}\n\n"
+                "def test_ok():\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            r_warn = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_warn.returncode, 0, r_warn.stdout)
+            d_warn = json.loads(r_warn.stdout)
+            self.assertTrue(d_warn["ok"])
+            self.assertEqual(d_warn["checks"]["assertion_retention"]["status"], "warn")
+            self.assertEqual(len(d_warn["checks"]["assertion_retention"]["warnings"]), 1)
+
+            # 5) Explicit allow-assert-drop silences the warning
+            test_file.write_text(
+                "EXCLUSIONS = {\n"
+                "    'legacy/old.py',\n"
+                "    'services/approved.py',  # team-guard: allow-exclusion\n"
+                "}\n\n"
+                "def test_ok():  # team-guard: allow-assert-drop\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            r_ok = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+            self.assertEqual(json.loads(r_ok.stdout)["checks"]["assertion_retention"]["status"], "passed")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

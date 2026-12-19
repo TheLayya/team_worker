@@ -184,6 +184,106 @@ class InitTeamTests(unittest.TestCase):
             self.assertTrue((fe_bot / ".agents" / "skills" / "frontend-ui-craft" / "SKILL.md").is_file())
             self.assertFalse((fe_bot / "skills" / "production-shipping").exists())
 
+    def test_doctor_detects_dead_soul_memory_bloat_boilerplate_and_strays(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / "home"
+            bot_root = root / "bots"
+            shared_para = (
+                "这是一段被整批复制粘贴进多个专职岗位灵魂文件的超长样板规则，"
+                "它把前端适配、后端事务、移动端抽屉、抓包排查、数据库加密与评审约束"
+                "全部塞进一个超过一百六十个字符的段落里，导致每个岗位丧失专业聚焦并稀释关键红线。"
+                "重复出现三次以上时健康诊断应当稳定捕获并给出提醒，确保角色提示保持精炼清晰。"
+                "此外，样板段落越长越容易让模型在真正关键的领域判断与边界核验上分散注意力，必须拆回对应岗位专属模板并保持简短可执行。"
+            )
+            # First bootstrap host agents/skills cleanly so host check passes
+            r_init = self._run(
+                "--apply", "--preset", "core", "--home", str(home),
+                "--agents-source", str(AGENTS_DIR), "--skills-source", str(SKILLS_DIR), "--json",
+            )
+            self.assertEqual(r_init.returncode, 0, r_init.stdout + r_init.stderr)
+
+            specs = [
+                ("b-fe", "前端工程师"),
+                ("b-be", "后端工程师"),
+                ("b-qa", "QA / 测试"),
+            ]
+            for dname, bname in specs:
+                bd = bot_root / dname
+                (bd / "skills").mkdir(parents=True)
+                (bd / "bot.json").write_text(json.dumps({"name": bname}, ensure_ascii=False), encoding="utf-8")
+                extra = "Read assets/templates/ROLES.md first.\n" if dname == "b-fe" else ""
+                (bd / "SOUL.md").write_text(f"# {bname}\n\n{extra}{shared_para}\n", encoding="utf-8")
+                if dname == "b-qa":
+                    (bd / "MEMORY.md").write_text("SHA256SUMS note\n" + ("x" * 15000) + "\n", encoding="utf-8")
+                    for i in range(8):
+                        (bd / f"stray-{i}.txt").write_text("tmp\n", encoding="utf-8")
+
+            r_doc = self._run(
+                "--doctor", "--preset", "core", "--home", str(home),
+                "--bot-root", str(bot_root),
+                "--agents-source", str(AGENTS_DIR), "--skills-source", str(SKILLS_DIR), "--json",
+            )
+            self.assertEqual(r_doc.returncode, 1, r_doc.stdout + r_doc.stderr)
+            rep = json.loads(r_doc.stdout)
+            counts = rep["finding_counts"]
+            self.assertGreaterEqual(counts.get("dead_soul_path", 0), 1)
+            self.assertGreaterEqual(counts.get("soul_boilerplate_clone", 0), 1)
+            self.assertGreaterEqual(counts.get("memory_bloat", 0), 1)
+            self.assertGreaterEqual(counts.get("stale_memory_directive", 0), 1)
+            self.assertGreaterEqual(counts.get("bot_root_strays", 0), 1)
+            self.assertGreaterEqual(counts.get("missing_role_skills", 0), 1)
+
+    def test_sync_souls_backs_up_and_specializes_without_touching_controller(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            home = root / "home"
+            cfg_dir = home / ".agents" / "team-guard"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "config.json").write_text(json.dumps({"controller_bots": ["ctrl"]}), encoding="utf-8")
+
+            bot_root = root / "bots"
+            ctrl = bot_root / "ctrl"
+            ctrl.mkdir(parents=True)
+            (ctrl / "bot.json").write_text(json.dumps({"name": "总控"}, ensure_ascii=False), encoding="utf-8")
+            ctrl_bytes = b"# Controller SOUL\nnever touch\n"
+            (ctrl / "SOUL.md").write_bytes(ctrl_bytes)
+
+            for dname, bname in (("b-fe", "前端工程师"), ("b-rev", "代码评审 / 资深工程师"), ("b-qa", "QA / 测试")):
+                bd = bot_root / dname
+                (bd / "skills").mkdir(parents=True)
+                (bd / "bot.json").write_text(json.dumps({"name": bname}, ensure_ascii=False), encoding="utf-8")
+                (bd / "SOUL.md").write_text(f"# Old {bname}\nassets/templates/ROLES.md\n", encoding="utf-8")
+
+            r_apply = self._run(
+                "--apply", "--preset", "core", "--home", str(home),
+                "--bot-root", str(bot_root), "--sync-bots", "--sync-souls",
+                "--agents-source", str(AGENTS_DIR), "--skills-source", str(SKILLS_DIR), "--json",
+            )
+            self.assertEqual(r_apply.returncode, 0, r_apply.stdout + r_apply.stderr)
+            rep = json.loads(r_apply.stdout)
+            self.assertEqual(ctrl.joinpath("SOUL.md").read_bytes(), ctrl_bytes)
+            self.assertEqual(len(rep["bot_souls_synced"]), 3)
+            for item in rep["bot_souls_synced"]:
+                self.assertTrue(item["changed"])
+                self.assertTrue(pathlib.Path(item["backup"]).is_file())
+                soul_txt = (pathlib.Path(item["bot_dir"]) / "SOUL.md").read_text(encoding="utf-8")
+                self.assertNotIn("assets/templates/ROLES.md", soul_txt)
+                self.assertIn("## 多 Bot 运行时边界", soul_txt)
+
+            # Doctor should now show 0 soul issues (and 0 errors)
+            r_doc = self._run(
+                "--doctor", "--preset", "core", "--home", str(home),
+                "--bot-root", str(bot_root),
+                "--agents-source", str(AGENTS_DIR), "--skills-source", str(SKILLS_DIR), "--json",
+            )
+            self.assertEqual(r_doc.returncode, 0, r_doc.stdout + r_doc.stderr)
+            d_rep = json.loads(r_doc.stdout)
+            self.assertEqual(d_rep["errors_count"], 0)
+            self.assertEqual(d_rep["finding_counts"].get("dead_soul_path", 0), 0)
+            self.assertEqual(d_rep["finding_counts"].get("soul_boilerplate_clone", 0), 0)
+            self.assertEqual(d_rep["finding_counts"].get("missing_role_skills", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

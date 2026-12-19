@@ -39,9 +39,9 @@ ROLE_PRESETS: dict[str, tuple[str, ...]] = {
     "all": SKILL_NAMES,
     "lead": ("spec-before-code",),
     "architect": ("spec-before-code", "systematic-debugging", "safe-migration-cleanup"),
-    "frontend": ("frontend-ui-craft", "real-browser-qa", "tdd-vertical", "systematic-debugging"),
+    "frontend": ("frontend-ui-craft", "real-browser-qa", "spec-before-code", "tdd-vertical", "systematic-debugging"),
     "backend": ("spec-before-code", "tdd-vertical", "systematic-debugging", "safe-migration-cleanup"),
-    "reviewer": ("bug-hunting-review",),
+    "reviewer": ("bug-hunting-review", "systematic-debugging"),
     "qa": ("real-browser-qa", "systematic-debugging", "tdd-vertical"),
     "ux": ("frontend-ui-craft", "spec-before-code"),
     "devops": ("production-shipping", "safe-migration-cleanup", "systematic-debugging"),
@@ -70,12 +70,12 @@ def _realpath_key(path: pathlib.Path) -> str:
 
 def _default_source_dir() -> pathlib.Path:
     here = pathlib.Path(__file__).resolve().parent
+    candidate_host = here / "dev-skills"
+    if candidate_host.is_dir() and any((candidate_host / s / "SKILL.md").is_file() for s in SKILL_NAMES):
+        return candidate_host
     candidate_repo = here.parent / "skills"
     if candidate_repo.is_dir() and any((candidate_repo / s / "SKILL.md").is_file() for s in SKILL_NAMES):
         return candidate_repo
-    candidate_host = here / "dev-skills"
-    if candidate_host.is_dir():
-        return candidate_host
     return candidate_repo
 
 

@@ -163,6 +163,24 @@ class InstallDevSkillsTests(unittest.TestCase):
             self.assertIn("broken directive: disable_model_invocation", errs)
             self.assertIn("broken directive: dead_setup_command", errs)
 
+    def test_role_presets_and_default_source_prefers_host_dev_skills(self) -> None:
+        self.assertIn("spec-before-code", MOD.ROLE_PRESETS["frontend"])
+        self.assertIn("systematic-debugging", MOD.ROLE_PRESETS["reviewer"])
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = pathlib.Path(tmp) / "dot-agents"
+            guard = parent / "team-guard"
+            (parent / "skills" / "tdd-vertical").mkdir(parents=True)
+            (parent / "skills" / "tdd-vertical" / "SKILL.md").write_text("stale\n", encoding="utf-8")
+            (guard / "dev-skills" / "tdd-vertical").mkdir(parents=True)
+            (guard / "dev-skills" / "tdd-vertical" / "SKILL.md").write_text("fresh\n", encoding="utf-8")
+            fake_script = guard / "install_dev_skills.py"
+            fake_script.write_bytes(SCRIPT_PATH.read_bytes())
+            spec = importlib.util.spec_from_file_location("install_dev_skills_copy", fake_script)
+            mod_copy = importlib.util.module_from_spec(spec)
+            assert spec and spec.loader
+            spec.loader.exec_module(mod_copy)
+            self.assertEqual(mod_copy._default_source_dir().resolve(), (guard / "dev-skills").resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

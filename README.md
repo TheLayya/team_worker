@@ -8,7 +8,7 @@
 
 ![Hosts](https://img.shields.io/badge/Hosts-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Cursor-2f6feb?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20%C2%B7%20Zero%20Deps-3776ab?style=flat-square)
-![Tests](https://img.shields.io/badge/Tests-146%20Passing-1f883d?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-150%20Passing-1f883d?style=flat-square)
 ![Skills License](https://img.shields.io/badge/Skills%20License-MIT-6e7781?style=flat-square)
 
 [为什么用它](#为什么用-team-worker) · [30 秒上手](#30-秒上手) · [装完怎么用](#装完之后怎么用3-句真实对话) · [核心能力](#核心能力一览)
@@ -123,14 +123,14 @@ python scripts/init_team.py --apply
 
 ### 多岗位团队角色（[`agents/`](agents/README.md)）
 
-- **`core` 6 岗**（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`）覆盖日常全栈研发；**`full` 8 岗**补充 `ux` 与 `infra`。
+- **`core` 6 岗**（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`）覆盖日常全栈研发；**`full` 8 岗**补充 `ux` 与 `infra`（其中 `frontend` 预设包含 `spec-before-code`，`reviewer` 预设包含 `systematic-debugging`）。
 - Codex 的 `reviewer` 固定为 `sandbox_mode = "read-only"`，且**不硬编码模型名**，自动继承当前会话模型做独立评审。
-- 支持 `--scope project` 仅写入当前仓库，或全局安装；受管清单保存在 `.team-worker-agents.json`，随时干净卸载。
+- 支持 `--scope project` 仅写入当前仓库或全局安装；`--doctor` 提供只读团队健康体检（核查宿主一致性、Codex `/hooks` 审批、死路径/样板 `SOUL.md`、膨胀 `MEMORY.md`、过期仪式与根目录杂物），`--sync-souls` 可在备份后写入角色专属 `SOUL.md`（不碰总控）；受管清单保存在 `.team-worker-agents.json`，随时干净卸载。
 
 ### `team-guard` 工程红线护栏（[`hooks/team_guard.py`](hooks/team_guard.py)）
 
 - **编码与中文乱码硬防线**：拦截 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档；对源码**与测试文件**一视同仁查 BOM、JSON 语法及基于 `gb18030 -> utf-8` 往返算法的短 UI 中文乱码（简/繁/日文零误报，直接提示疑似原词；夹具可标 `team-guard: allow-mojibake`）。
-- **防 AI 偷懒凑绿灯与链式 Git 钩子**：拦 `git commit --no-verify` / `-n`、裸 `--force`、主干强推、脏工作区破坏性 `reset`/`clean` 与未标注 `team-guard: allow-skip` 的新增测试跳过 / `@ts-nocheck`；挂载全局 Git `pre-commit`/`pre-push` 链式钩子，自动接力你仓库原有的 `.git/hooks/*`。
+- **防 AI 偷懒凑绿灯与链式 Git 钩子**：拦 `git commit --no-verify` / `-n`、裸 `--force`、主干强推、脏工作区破坏性 `reset`/`clean`、未标注 `team-guard: allow-skip` 的新增测试跳过 / `@ts-nocheck`，以及测试 Diff 偷加 `EXCLUSIONS` / `IGNORE_FILES` 假排除名单（可标 `team-guard: allow-exclusion`）；挂载全局 Git `pre-commit`/`pre-push` 链式钩子，自动接力你仓库原有的 `.git/hooks/*`。
 - **审批态检测与隐私安全统计**：`install_hooks.py --check` 检查 Codex 本地 `/hooks` 是否已授权生效（未授权会如实提示，不假报已保护）；`python hooks/team_guard.py --stats` 查看本地命中统计与诊断（默认不记录路径、命令或提示词正文）。
 
 ---
@@ -149,6 +149,8 @@ python scripts/install_dev_skills.py --uninstall
 python scripts/init_team.py --apply --preset full
 python scripts/init_team.py --apply --scope project --project .
 python scripts/init_team.py --check --preset full
+python scripts/init_team.py --doctor --json
+python scripts/init_team.py --apply --sync-bots --sync-souls
 python scripts/init_team.py --uninstall
 
 # 工程红线 Hook：核验 / 卸载 / 查看遥测统计与重置
@@ -169,7 +171,7 @@ python -X utf8 -B -m pytest -p no:cacheprovider tests -q
 </details>
 
 <details>
-<summary><strong>verify_ready.py 7 项机械检查与目录结构</strong></summary>
+<summary><strong>verify_ready.py 8 项机械检查与目录结构</strong></summary>
 
 审前 / 提交前可独立运行 `python -X utf8 -B scripts/verify_ready.py . --json`（纯标准库，阻塞项失败返回退出码 `1`）：
 
@@ -180,8 +182,9 @@ python -X utf8 -B -m pytest -p no:cacheprovider tests -q
 | 3 | `compile_and_lint` | 改动文件的语法、JSON 解析与本地 Lint / 格式化检查 |
 | 4 | `frontend_bundle_sync` | 前端源码改动时核验受跟踪静态构建产物是否同步 |
 | 5 | `audit_artifacts` | 仅检查本次改动或新增未跟踪的临时审计文件（如 `SHA256SUMS`、`docs/reports/`、`evidence/`，不拦历史存量；Hook 写入若需临时跳过可设 `TEAM_GUARD=off`） |
-| 6 | `test_integrity` | 拦截未标注 `team-guard: allow-skip` 的新增测试跳过与 `@ts-nocheck` |
+| 6 | `test_integrity` | 拦截未标注 `team-guard: allow-skip` 的新增测试跳过 / `@ts-nocheck`，以及测试文件偷加 `EXCLUSIONS` / `IGNORE_FILES` 假排除名单（可标 `team-guard: allow-exclusion`） |
 | 7 | `error_swallowing_risks` | **非阻塞提醒（warn）**：扫描新增空 `catch {}` 与裸 `except: pass`（可标 `team-guard: allow-empty-catch`） |
+| 8 | `assertion_retention` | **非阻塞提醒（warn）**：检测测试改动删减断言却未补新断言（可标 `team-guard: allow-assert-drop`） |
 
 ```text
 SKILL.md                        总入口规程（规模 × 风险分流与端到端交付）
@@ -191,8 +194,8 @@ hooks/team_guard.py             team-guard 工程红线 Hook 主引擎
 scripts/install_dev_skills.py   跨平台 8 项 Skill 安装 / 角色预设 / 核验 / 卸载
 scripts/install_hooks.py        跨平台 Hook 与全局 Git 链式钩子安装器
 scripts/init_team.py            一键初始化 8 项技能与多岗位子代理
-scripts/verify_ready.py         7 项提交前机械检查（纯标准库，支持 --json）
-tests/                          146 项隔离单元与集成测试（绝不触碰真实宿主配置）
+scripts/verify_ready.py         8 项提交前机械检查（纯标准库，支持 --json）
+tests/                          150 项隔离单元与集成测试（绝不触碰真实宿主配置）
 ```
 
 </details>

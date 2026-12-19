@@ -23,9 +23,9 @@ description: '面向 AI 编码团队的开源工程技能套件，聚焦真实�
 
 | Skill | 核心用途 | 何时触发 | 推荐岗位预设 |
 | --- | --- | --- | --- |
-| [`spec-before-code`](skills/spec-before-code/SKILL.md) | 写代码前钉住最小规格、用户入口、状态矩阵、跨视图口径、编辑保字段与删除级联原子性 | 新功能、前后端联调、垂直切片（DB→API→UI）拆解、持久化结构变更 | `lead`, `architect`, `backend`, `ux` |
+| [`spec-before-code`](skills/spec-before-code/SKILL.md) | 写代码前钉住最小规格、用户入口、状态矩阵、跨视图口径、编辑保字段与删除级联原子性 | 新功能、前后端联调、垂直切片（DB→API→UI）拆解、持久化结构变更 | `lead`, `architect`, `frontend`, `backend`, `ux` |
 | [`tdd-vertical`](skills/tdd-vertical/SKILL.md) | 公共边界红→绿→重构 TDD，拒同义反复与假 mock、严禁跳过测试，缺运行时走容器真编测 | 新功能、修 bug、单测/集成测试 | `frontend`, `backend`, `qa` |
-| [`systematic-debugging`](skills/systematic-debugging/SKILL.md) | 根因优先四步法：≤60s 只读边界探测、多层隔离、紧反馈红灯复现、查全共享调用方后一次修根 | bug 排查、线上异常、超时、CORS/网络报错、flaky test | `architect`, `frontend`, `backend`, `qa`, `devops`, `infra` |
+| [`systematic-debugging`](skills/systematic-debugging/SKILL.md) | 根因优先四步法：≤60s 只读边界探测、多层隔离、紧反馈红灯复现、查全共享调用方后一次修根 | bug 排查、线上异常、超时、CORS/网络报错、flaky test | `architect`, `frontend`, `backend`, `reviewer`, `qa`, `devops`, `infra` |
 | [`frontend-ui-craft`](skills/frontend-ui-craft/SKILL.md) | 面向真实用户、无技术黑话、诚实报错、多端自适应且保存不丢字段的生产级前端 UI | 页面、弹窗、抽屉、表格、表单、390x844/1280/1440/1920 排版 | `frontend`, `ux` |
 | [`real-browser-qa`](skills/real-browser-qa/SKILL.md) | 真实数据克隆隔离环境里用 Playwright/Chrome DevTools 逐按钮、多视口验收交互与持久化 | 前端/全栈交付验收、UI 回归、控制台零报错与业务数值一致性 | `frontend`, `qa` |
 | [`bug-hunting-review`](skills/bug-hunting-review/SKILL.md) | 五轴猎 bug 独立 Diff 评审（严格按当前单范围、不沿用旧单禁改清单） | code review、合入前把关、异构模型复核 | `reviewer` |
@@ -45,13 +45,15 @@ python scripts/install_dev_skills.py --uninstall             # 仅卸下受管 S
 
 仅在需要「多岗团队（Team）」协作时再初始化；日常小改走「直办 Direct」即可，无需拉团队。
 
-[`agents/`](agents/) 提供 8 个零依赖通用岗位子代理模板与说明（[`agents/README.md`](agents/README.md)）：`core` 预设 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外含 `ux`、`infra` 共 8 岗。一条命令同时安装工程 Skill 并生成多宿主子代理（Claude Code：`.claude/agents/<role>.md`；Codex CLI：`.codex/agents/<role>.toml`，其中 `reviewer` 固定 `sandbox_mode = "read-only"` 且不硬编码模型名；通用宿主：`.agents/agents/<role>.md`；多 Bot 宿主按 `bot.json` 动态扫描缺失岗位并支持 `--sync-bots`，不覆盖已有 `SOUL.md`）：
+[`agents/`](agents/) 提供 8 个零依赖通用岗位子代理模板与说明（[`agents/README.md`](agents/README.md)）：`core` 预设 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外含 `ux`、`infra` 共 8 岗。一条命令同时安装工程 Skill 并生成多宿主子代理（Claude Code：`.claude/agents/<role>.md`；Codex CLI：`.codex/agents/<role>.toml`，其中 `reviewer` 固定 `sandbox_mode = "read-only"` 且不硬编码模型名；通用宿主：`.agents/agents/<role>.md`；多 Bot 宿主按 `bot.json` 动态扫描缺失岗位，支持 `--sync-bots`、只读健康体检 `--doctor`（查宿主一致性、Codex `/hooks` 审批、死路径/样板 `SOUL.md`、膨胀 `MEMORY.md`、过期仪式与根目录杂物）及 `--sync-souls` 备份后写入角色专属 `SOUL.md`，不碰总控）：
 
 ```sh
 python scripts/init_team.py --apply                          # 全局安装 8 项技能 + core 6 岗子代理
 python scripts/init_team.py --apply --preset full            # 全部 8 岗（含 UX / Infra）
 python scripts/init_team.py --apply --scope project          # 仅装进当前仓库 .claude/.codex/.agents
 python scripts/init_team.py --check --preset full            # 只读校验技能、TOML 解析与漂移
+python scripts/init_team.py --doctor --json                  # 只读团队健康体检
+python scripts/init_team.py --apply --sync-bots --sync-souls # 备份后写入角色专属 SOUL.md（不碰总控）
 python scripts/init_team.py --uninstall                      # 仅卸载受管文件，保留自定义子代理
 ```
 
@@ -105,14 +107,14 @@ python scripts/init_team.py --uninstall                      # 仅卸载受管�
 - 拦 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档，统一 UTF-8 无 BOM 纯 LF；
 - 支持全局 Git `pre-commit` / `pre-push` 链式钩子（不覆盖已有项目钩子）与 Codex `/hooks` 审批诚实检测；
 - 对源码与测试文件一视同仁校验 BOM、双重编码乱码、JSON 语法及本地 Lint/类型检查（测试夹具可标 `team-guard: allow-mojibake`）；
-- 拦 `--no-verify`/`-n`、裸 `--force`/`-f`、`main`/`master` 强推、脏区破坏性 `reset`/`clean`，以及未标注 `team-guard: allow-skip` 的新增测试跳过与 `@ts-nocheck`；
-- `verify_ready.py` 执行 7 项检查：`utf8_and_mojibake`、`conflicts_and_whitespace`、`compile_and_lint`、`frontend_bundle_sync`、`audit_artifacts`、`test_integrity`、`error_swallowing_risks`（第 7 项为非阻塞吞错风险提醒）。
+- 拦 `--no-verify`/`-n`、裸 `--force`/`-f`、`main`/`master` 强推、脏区破坏性 `reset`/`clean`、未标注 `team-guard: allow-skip` 的新增测试跳过 / `@ts-nocheck`，以及测试 Diff 偷塞 `EXCLUSIONS` / `IGNORE_FILES` 假排除名单（可标 `team-guard: allow-exclusion`）；
+- `verify_ready.py` 执行 8 项检查：`utf8_and_mojibake`、`conflicts_and_whitespace`、`compile_and_lint`、`frontend_bundle_sync`、`audit_artifacts`、`test_integrity`、`error_swallowing_risks`（第 7 项非阻塞吞错提醒）、`assertion_retention`（第 8 项非阻塞断言删减提醒，可标 `team-guard: allow-assert-drop`）。
 
 ```sh
 python scripts/install_hooks.py --apply      # 生成 wrapper 并挂载（保留既有用户 Hook）
 python scripts/install_hooks.py --check      # 只读核对就绪状态
 python scripts/install_hooks.py --uninstall  # 卸下 team-guard，保留用户 Hook
-python scripts/verify_ready.py . --json      # 运行 7 项提交前机械检查
+python scripts/verify_ready.py . --json      # 运行 8 项提交前机械检查
 TEAM_GUARD=off <命令>                        # 临时旁路单次拦截
 ```
 
@@ -120,9 +122,9 @@ TEAM_GUARD=off <命令>                        # 临时旁路单次拦截
 
 按需查阅，均不是日常开工必经步骤：
 
-- `scripts/init_team.py`：跨平台一键初始化 8 项工程 Skill 与多岗位子代理（支持 `--preset core|full`、`--scope user|project`、`--check`、`--uninstall` 与 `--sync-bots`）。
+- `scripts/init_team.py`：跨平台一键初始化 8 项工程 Skill 与多岗位子代理（支持 `--preset core|full`、`--scope user|project`、`--check`、`--doctor`、`--uninstall`、`--sync-bots` 与 `--sync-souls`）。
 - `scripts/install_dev_skills.py`：跨平台安装/核验/卸载 8 项模块化工程 Skill（支持 `--role` 岗位预设与路径去重）。
-- `scripts/verify_ready.py`：7 项提交前机械检查（纯标准库，支持 `--json`）。
+- `scripts/verify_ready.py`：8 项提交前机械检查（纯标准库，支持 `--json`）。
 - `scripts/install_hooks.py`：跨平台安装/检查/卸载 `team-guard` v4.0 钩子与全局 Git 链式钩子。
 - `scripts/status.py`：查看技能仓库状态或只读定位用户项目线索。
 - `scripts/root_triage.py`：只读盘点 Markdown 分类、重复线索与体积提示。

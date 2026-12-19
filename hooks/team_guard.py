@@ -38,11 +38,22 @@ PS_TARGET_EXT_RE = re.compile(rf"\.(?:{PS_WRITE_EXTS_PAT})(?:['\"\s;|&)>]|$)", r
 
 ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
 ALLOW_SKIP_MARK = "team-guard: allow-skip"
+ALLOW_EXCLUSION_MARK = "team-guard: allow-exclusion"
 TEST_SKIP_RE = re.compile(
     r"(?:@pytest\.mark\.skip\b(?!if)|pytest\.skip\s*\(|@unittest\.skip\b(?!If|Unless)|"
     r"self\.skipTest\s*\(|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|"
     r"\bt\.Skip(?:f|Now)?\s*\(|#\[ignore\b)"
 )
+EXCLUSION_HEADER_RE = re.compile(
+    r"^\s*(?:export\s+|const\s+|let\s+|var\s+)?"
+    r"(?:EXCLUSIONS|EXCLUDED_[A-Z0-9_]*|IGNORE_(?:FILES|MODULES|PATHS)|SKIP_(?:FILES|MODULES|PATHS))\b"
+    r"(?:\s*:\s*[^=]+)?\s*=\s*[\[\{\(]"
+)
+EXCLUSION_MUTATE_RE = re.compile(
+    r"\b(?:EXCLUSIONS|EXCLUDED_[A-Z0-9_]*|IGNORE_(?:FILES|MODULES|PATHS)|SKIP_(?:FILES|MODULES|PATHS))\."
+    r"(?:add|append|extend|update|push)\s*\("
+)
+EXCLUSION_QUOTED_ITEM_RE = re.compile(r"""['"][^'"]{2,}['"]""")
 TS_NOCHECK_RE = re.compile(r"//\s*@ts-nocheck\b")
 
 SKIP_FILE_RE = re.compile(r"^(?:test_.*|.*(?:_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$", re.I)
@@ -416,10 +427,10 @@ def _check_staged_commit(repo_root: pathlib.Path, use_all: bool = False) -> str 
 
     errors: list[str] = []
 
-    # 1. Inspect added lines in staged (+ unstaged if -a) diffs for conflicts, mojibake, and test-skip hacks
-    patch_specs = [["diff", "--cached", "-U0"]]
+    # 1. Inspect added lines in staged (+ unstaged if -a) diffs for conflicts, mojibake, test-skip, and fake exclusions
+    patch_specs = [["diff", "--cached", "-U8"]]
     if use_all:
-        patch_specs.append(["diff", "-U0"])
+        patch_specs.append(["diff", "-U8"])
     for spec in patch_specs:
         try:
             r = _run_git(str(repo_root), spec, timeout=3.0)
@@ -428,10 +439,30 @@ def _check_staged_commit(repo_root: pathlib.Path, use_all: bool = False) -> str 
         if r.returncode != 0:
             continue
         cur_file = ""
+        cur_norm = ""
+        is_test = False
+        excl_depth = 0
         for raw_line in r.stdout.decode("utf-8", errors="replace").splitlines():
+            if raw_line.startswith("diff --git "):
+                excl_depth = 0
+                continue
             if raw_line.startswith("+++ "):
                 target = raw_line[4:].strip()
                 cur_file = target[2:] if target.startswith("b/") else ("" if target == "/dev/null" else target)
+                cur_norm = cur_file.replace("\\", "/").lower()
+                is_test = bool(cur_file) and _is_test_relpath(cur_norm)
+                excl_depth = 0
+                continue
+            if raw_line.startswith("@@ "):
+                excl_depth = 0
+                continue
+            if raw_line.startswith(" ") and is_test:
+                ctx = raw_line[1:]
+                delta = ctx.count("[") + ctx.count("{") + ctx.count("(") - ctx.count("]") - ctx.count("}") - ctx.count(")")
+                if excl_depth > 0:
+                    excl_depth = max(0, excl_depth + delta)
+                elif EXCLUSION_HEADER_RE.search(ctx) and delta > 0:
+                    excl_depth = delta
                 continue
             if not raw_line.startswith("+") or raw_line.startswith("+++"):
                 continue
@@ -444,12 +475,25 @@ def _check_staged_commit(repo_root: pathlib.Path, use_all: bool = False) -> str 
             mojibake = _check_text_mojibake(added)
             if mojibake:
                 errors.append(f"{cur_file}: {mojibake}")
-            cur_norm = cur_file.replace("\\", "/").lower()
             if ALLOW_SKIP_MARK not in added:
-                if _is_test_relpath(cur_norm) and TEST_SKIP_RE.search(added):
+                if is_test and TEST_SKIP_RE.search(added):
                     errors.append(f"{cur_file}: Diff 新增测试跳过/屏蔽标记 (skip/ignore)，请先修根因或标注 {ALLOW_SKIP_MARK}")
                 elif cur_norm.endswith((".ts", ".tsx")) and TS_NOCHECK_RE.search(added):
                     errors.append(f"{cur_file}: Diff 新增 @ts-nocheck 屏蔽类型检查，请修复类型错误或标注 {ALLOW_SKIP_MARK}")
+            if is_test:
+                stripped = added.lstrip()
+                is_comment = stripped.startswith(("#", "//", "/*", "*"))
+                in_excl_before = excl_depth > 0
+                delta = added.count("[") + added.count("{") + added.count("(") - added.count("]") - added.count("}") - added.count(")")
+                is_excl_header = bool(EXCLUSION_HEADER_RE.search(added))
+                is_excl_mutate = bool(EXCLUSION_MUTATE_RE.search(added))
+                if not is_comment and ALLOW_EXCLUSION_MARK not in added:
+                    if (in_excl_before and EXCLUSION_QUOTED_ITEM_RE.search(added)) or is_excl_mutate or (is_excl_header and EXCLUSION_QUOTED_ITEM_RE.search(added)):
+                        errors.append(f"{cur_file}: 测试 Diff 向排除/豁免名单新增条目，请先修根因或标注 {ALLOW_EXCLUSION_MARK}")
+                if excl_depth > 0:
+                    excl_depth = max(0, excl_depth + delta)
+                elif is_excl_header and delta > 0:
+                    excl_depth = delta
 
     # 2. Text BOM / UTF-8 decode + Python compile / JSON syntax + optional ruff critical rules
     py_paths: list[pathlib.Path] = []

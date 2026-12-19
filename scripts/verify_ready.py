@@ -22,6 +22,8 @@ GBK_MOJIBAKE_RE = re.compile(
 NON_ASCII_CHUNK_RE = re.compile(r"[^\x00-\x7f]{3,}")
 ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
 ALLOW_SKIP_MARK = "team-guard: allow-skip"
+ALLOW_EXCLUSION_MARK = "team-guard: allow-exclusion"
+ALLOW_ASSERT_DROP_MARK = "team-guard: allow-assert-drop"
 ALLOW_EMPTY_CATCH_MARK = "team-guard: allow-empty-catch"
 EMPTY_CATCH_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:/\*.*?\*/\s*|//[^\n]*)?\}")
 PY_EXCEPT_PASS_RE = re.compile(r"^\s*except\s*:\s*pass\b")
@@ -30,6 +32,17 @@ TEST_SKIP_RE = re.compile(
     r"self\.skipTest\s*\(|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|"
     r"\bt\.Skip(?:f|Now)?\s*\(|#\[ignore\b)"
 )
+EXCLUSION_HEADER_RE = re.compile(
+    r"^\s*(?:export\s+|const\s+|let\s+|var\s+)?"
+    r"(?:EXCLUSIONS|EXCLUDED_[A-Z0-9_]*|IGNORE_(?:FILES|MODULES|PATHS)|SKIP_(?:FILES|MODULES|PATHS))\b"
+    r"(?:\s*:\s*[^=]+)?\s*=\s*[\[\{\(]"
+)
+EXCLUSION_MUTATE_RE = re.compile(
+    r"\b(?:EXCLUSIONS|EXCLUDED_[A-Z0-9_]*|IGNORE_(?:FILES|MODULES|PATHS)|SKIP_(?:FILES|MODULES|PATHS))\."
+    r"(?:add|append|extend|update|push)\s*\("
+)
+EXCLUSION_QUOTED_ITEM_RE = re.compile(r"""['"][^'"]{2,}['"]""")
+ASSERT_LINE_RE = re.compile(r"^\s*(?:assert\b|self\.assert\w+\s*\(|expect\s*\(|pytest\.raises\s*\()")
 TS_NOCHECK_RE = re.compile(r"//\s*@ts-nocheck\b")
 TEXT_EXTS = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
@@ -133,24 +146,51 @@ def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
     return None
 
 
-def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str], list[str], list[str]]:
+def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     mojibake_errs: list[str] = []
     conflict_errs: list[str] = []
     integrity_errs: list[str] = []
     swallow_warns: list[str] = []
-    specs = [["diff", "--cached", "-U0"], ["diff", "-U0"]]
+    assert_stats: dict[str, dict[str, int | bool]] = {}
+    specs = [["diff", "--cached", "-U8"], ["diff", "-U8"]]
     if base_ref:
-        specs.insert(0, ["diff", "-U0", f"{base_ref}...HEAD"])
+        specs.insert(0, ["diff", "-U8", f"{base_ref}...HEAD"])
 
     for spec in specs:
         r = _git(root, spec)
         if r.returncode != 0:
             continue
         cur_file = ""
+        cur_norm = ""
+        is_test = False
+        excl_depth = 0
         for raw in r.stdout.decode("utf-8", errors="replace").splitlines():
+            if raw.startswith("diff --git "):
+                excl_depth = 0
+                continue
             if raw.startswith("+++ "):
                 target = raw[4:].strip().strip('"')
                 cur_file = target[2:] if target.startswith("b/") else ("" if target == "/dev/null" else target)
+                cur_norm = cur_file.replace("\\", "/").lower()
+                is_test = bool(cur_file) and _is_test_relpath(cur_norm)
+                excl_depth = 0
+                continue
+            if raw.startswith("@@ "):
+                excl_depth = 0
+                continue
+            if raw.startswith(" ") and is_test:
+                ctx = raw[1:]
+                delta = ctx.count("[") + ctx.count("{") + ctx.count("(") - ctx.count("]") - ctx.count("}") - ctx.count(")")
+                if excl_depth > 0:
+                    excl_depth = max(0, excl_depth + delta)
+                elif EXCLUSION_HEADER_RE.search(ctx) and delta > 0:
+                    excl_depth = delta
+                continue
+            if raw.startswith("-") and not raw.startswith("---") and is_test and cur_file:
+                removed = raw[1:]
+                if ASSERT_LINE_RE.search(removed):
+                    st = assert_stats.setdefault(cur_file, {"removed": 0, "added": 0, "exempt": False})
+                    st["removed"] = int(st["removed"]) + 1
                 continue
             if not raw.startswith("+") or raw.startswith("+++") or not cur_file:
                 continue
@@ -161,19 +201,45 @@ def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[l
             issue = _find_mojibake_issue(added, cur_file, "added diff")
             if issue:
                 mojibake_errs.append(issue)
-            cur_norm = cur_file.replace("\\", "/").lower()
-            is_test = _is_test_relpath(cur_norm)
             if ALLOW_SKIP_MARK not in added:
                 if is_test and TEST_SKIP_RE.search(added):
                     integrity_errs.append(f"{cur_file}: added test skip/ignore marker without {ALLOW_SKIP_MARK}")
                 elif cur_norm.endswith((".ts", ".tsx")) and TS_NOCHECK_RE.search(added):
                     integrity_errs.append(f"{cur_file}: added @ts-nocheck without {ALLOW_SKIP_MARK}")
+            if is_test:
+                st = assert_stats.setdefault(cur_file, {"removed": 0, "added": 0, "exempt": False})
+                if ASSERT_LINE_RE.search(added):
+                    st["added"] = int(st["added"]) + 1
+                if ALLOW_ASSERT_DROP_MARK in added or ALLOW_SKIP_MARK in added:
+                    st["exempt"] = True
+                stripped = added.lstrip()
+                is_comment = stripped.startswith(("#", "//", "/*", "*"))
+                in_excl_before = excl_depth > 0
+                delta = added.count("[") + added.count("{") + added.count("(") - added.count("]") - added.count("}") - added.count(")")
+                is_excl_header = bool(EXCLUSION_HEADER_RE.search(added))
+                is_excl_mutate = bool(EXCLUSION_MUTATE_RE.search(added))
+                if not is_comment and ALLOW_EXCLUSION_MARK not in added:
+                    if (in_excl_before and EXCLUSION_QUOTED_ITEM_RE.search(added)) or is_excl_mutate or (is_excl_header and EXCLUSION_QUOTED_ITEM_RE.search(added)):
+                        integrity_errs.append(f"{cur_file}: added test exclusion-list entry without {ALLOW_EXCLUSION_MARK}")
+                if excl_depth > 0:
+                    excl_depth = max(0, excl_depth + delta)
+                elif is_excl_header and delta > 0:
+                    excl_depth = delta
             if not is_test and ALLOW_EMPTY_CATCH_MARK not in added:
                 if cur_norm.endswith((".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte")) and EMPTY_CATCH_RE.search(added):
                     swallow_warns.append(f"{cur_file}: empty catch block may swallow errors (annotate {ALLOW_EMPTY_CATCH_MARK} if intentional)")
                 elif cur_norm.endswith(".py") and PY_EXCEPT_PASS_RE.search(added):
                     swallow_warns.append(f"{cur_file}: bare except: pass may swallow errors (annotate {ALLOW_EMPTY_CATCH_MARK} if intentional)")
-    return mojibake_errs, conflict_errs, integrity_errs, swallow_warns
+
+    assert_warns: list[str] = []
+    for fpath, st in assert_stats.items():
+        if not (root / fpath).is_file():
+            continue
+        if int(st["removed"]) > 0 and int(st["added"]) == 0 and not st["exempt"]:
+            assert_warns.append(
+                f"{fpath}: removed {st['removed']} assertion(s) with 0 added (annotate {ALLOW_ASSERT_DROP_MARK} if intentional)"
+            )
+    return mojibake_errs, conflict_errs, integrity_errs, swallow_warns, assert_warns
 
 
 def _find_local_bin(root: pathlib.Path, name: str) -> str | None:
@@ -202,7 +268,7 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
     checks: dict[str, dict] = {}
 
     # 1. UTF-8, BOM & mojibake (all changed text & test files + diff added lines)
-    moj_errs, conf_errs, integ_errs, swallow_warns = _check_diff_added_lines(repo_root, base_ref)
+    moj_errs, conf_errs, integ_errs, swallow_warns, assert_warns = _check_diff_added_lines(repo_root, base_ref)
     for rel in changed:
         fpath = repo_root / rel
         if not fpath.is_file() or fpath.stat().st_size > 500_000:
@@ -380,6 +446,10 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
     # 7. Non-blocking error-swallowing risk warning (empty catch / bare except: pass)
     swallow_warns = list(dict.fromkeys(swallow_warns))
     checks["error_swallowing_risks"] = {"status": "warn" if swallow_warns else "passed", "warnings": swallow_warns}
+
+    # 8. Non-blocking assertion-retention warning (removed assertions without replacements in modified test files)
+    assert_warns = list(dict.fromkeys(assert_warns))
+    checks["assertion_retention"] = {"status": "warn" if assert_warns else "passed", "warnings": assert_warns}
 
     ok = all(v["status"] != "failed" for v in checks.values())
     return {
