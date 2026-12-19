@@ -62,9 +62,10 @@ UNIVERSAL_INJECTION = (
     "严禁生成 SHA256SUMS、docs/reports/、evidence/ 过程报告或跑 dispatch_check / evidence_lint；\n"
     "2. 先查复用，按职责拆深模块与窄接口（不按行数硬拆，不造纯透传 helper，有两个真实实现或外部边界才建接缝），提交前自简化 Diff；\n"
     "3. git commit 已启用机检硬闸门（阻断语法/冲突/BOM/UTF-8与GBK乱码/新增测试skip/前端静态产物过期）与防 --no-verify/强推；"
-    "代码改动过 1 轮轻量 Diff/契约异构评审（评审禁重跑重型浏览器套件）后由作者本人直接合主并清工作区，<=10 行明确修复就地补齐；\n"
-    "4. UI 改动须在真浏览器同时点测桌面与移动端（390x844）弹窗/抽屉可见性与热更新新包生效，核心功能交工前必跑真实用户端到端链路，"
-    "多源或目标侧抓包确认前不甩锅外部防火墙；排查先用 <=60s 只读查询，优先复用本机缓存而非重装依赖；严禁绕过应用层直接裸写数据库加密或鉴权字段；\n"
+    "代码改动过 1 轮轻量 Diff/契约异构评审（评审禁重跑重型浏览器套件；复用评审会话须严格按本单 Diff 与范围独立判责，不沿用前单禁改清单）后由作者本人直接合主并清工作区，<=10 行明确修复就地补齐；\n"
+    "4. UI 改动须在真浏览器同时点测桌面与移动端（390x844）弹窗/抽屉可见性与热更新新包生效，"
+    "状态类产品大版本签收前须克隆真实数据至隔离容器，按 1280/1440 桌面与 390x844 移动端全按钮点穿增删改与到期/离线资源清理，断言零 4xx/5xx 与零控制台报错；"
+    "核心功能交工前必跑真实用户端到端链路，多源或目标侧抓包确认前不甩锅外部防火墙；排查先用 <=60s 只读查询，优先复用本机缓存而非重装依赖；严禁绕过应用层直接裸写数据库加密或鉴权字段；\n"
     "5. 明显缺陷、已批准未接齐缺口与被替代的旧代码由团队自主清零（建新必拆旧），不推给客户排序。"
 )
 
@@ -386,6 +387,10 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
         return None
 
     use_all = bool(re.search(r"(?:^|\s)-(?:[A-Za-z]*a[A-Za-z]*|-all)\b", tail))
+    return _check_staged_commit(repo_root, use_all=use_all)
+
+
+def _check_staged_commit(repo_root: pathlib.Path, use_all: bool = False) -> str | None:
     changed_files: list[str] = []
     seen: set[str] = set()
     diff_specs = [["diff", "--cached", "--name-only", "--diff-filter=ACMR"]]
@@ -542,6 +547,152 @@ def _check_git_commit(raw_cwd: str, cmd: str) -> str | None:
         uniq = list(dict.fromkeys(errors))[:5]
         return "[TEAM-GUARD] git commit 前置机检拦截：\n- " + "\n- ".join(uniq)
     return None
+
+
+def _resolve_git_sh() -> str | None:
+    if os.name != "nt":
+        return shutil.which("sh") or "/bin/sh"
+    sh_bin = shutil.which("sh")
+    if sh_bin:
+        return sh_bin
+    git_exe = shutil.which("git")
+    if git_exe:
+        base = pathlib.Path(git_exe).resolve().parent.parent
+        for rel in (("bin", "sh.exe"), ("usr", "bin", "sh.exe")):
+            cand = base.joinpath(*rel)
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def _chain_local_git_hook(
+    hook_name: str,
+    hook_args: list[str],
+    stdin_bytes: bytes | None,
+    repo_root: pathlib.Path,
+    config: dict,
+) -> int:
+    our_dir = (pathlib.Path(__file__).resolve().parent / "git-hooks").resolve()
+    candidates: list[pathlib.Path] = []
+    try:
+        cm = _run_git(str(repo_root), ["rev-parse", "--git-common-dir"], timeout=2.0)
+        if cm.returncode == 0:
+            raw_common = cm.stdout.decode("utf-8", errors="ignore").strip()
+            if raw_common:
+                common_dir = pathlib.Path(raw_common)
+                if not common_dir.is_absolute():
+                    common_dir = repo_root / common_dir
+                candidates.append(common_dir / "hooks" / hook_name)
+    except Exception:
+        pass
+    prev_dir = config.get("previous_git_hooks_path")
+    if isinstance(prev_dir, str) and prev_dir.strip():
+        candidates.append(pathlib.Path(prev_dir.strip()).expanduser() / hook_name)
+
+    seen: set[pathlib.Path] = set()
+    for cand in candidates:
+        try:
+            if not cand.is_file():
+                continue
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved in seen or resolved.parent == our_dir or resolved == our_dir / hook_name:
+            continue
+        seen.add(resolved)
+        try:
+            if os.name == "nt":
+                head = cand.read_bytes()[:2]
+                if head == b"#!":
+                    sh_bin = _resolve_git_sh()
+                    if not sh_bin:
+                        continue
+                    exec_cmd = [sh_bin, str(cand), *hook_args]
+                elif cand.suffix.lower() in (".exe", ".cmd", ".bat"):
+                    exec_cmd = [str(cand), *hook_args]
+                else:
+                    continue
+            else:
+                if not os.access(cand, os.X_OK):
+                    continue
+                exec_cmd = [str(cand), *hook_args]
+            proc = subprocess.run(exec_cmd, cwd=str(repo_root), input=stdin_bytes)
+            if proc.returncode != 0:
+                return proc.returncode
+        except Exception:
+            continue
+    return 0
+
+
+def _resolve_cwd_repo_root() -> pathlib.Path | None:
+    try:
+        top = _run_git(os.getcwd(), ["rev-parse", "--show-toplevel"], timeout=2.0)
+        if top.returncode != 0:
+            return None
+        root = pathlib.Path(top.stdout.decode("utf-8", errors="ignore").strip())
+        return root if root.is_dir() else None
+    except Exception:
+        return None
+
+
+def _handle_git_pre_commit(hook_args: list[str]) -> int:
+    t0 = time.perf_counter()
+    repo_root = _resolve_cwd_repo_root()
+    if repo_root is None:
+        return 0
+    config = _load_config()
+    chain_rc = _chain_local_git_hook("pre-commit", hook_args, None, repo_root, config)
+    if chain_rc != 0:
+        return chain_rc
+    if os.environ.get("TEAM_GUARD", "").strip().lower() in ("0", "false", "off"):
+        _record_event("git", "pre-commit", "bypass", "env_off", int((time.perf_counter() - t0) * 1000))
+        return 0
+    err = _check_staged_commit(repo_root, use_all=False)
+    ms = int((time.perf_counter() - t0) * 1000)
+    if err:
+        _record_event("git", "pre-commit", "deny", "git_pre_commit", ms)
+        print(err, file=sys.stderr)
+        return 1
+    _record_event("git", "pre-commit", "allow", "", ms)
+    return 0
+
+
+def _handle_git_pre_push(hook_args: list[str]) -> int:
+    t0 = time.perf_counter()
+    stdin_bytes = sys.stdin.buffer.read() if not sys.stdin.isatty() else b""
+    repo_root = _resolve_cwd_repo_root()
+    if repo_root is None:
+        return 0
+    config = _load_config()
+    chain_rc = _chain_local_git_hook("pre-push", hook_args, stdin_bytes, repo_root, config)
+    if chain_rc != 0:
+        return chain_rc
+    if os.environ.get("TEAM_GUARD", "").strip().lower() in ("0", "false", "off"):
+        _record_event("git", "pre-push", "bypass", "env_off", int((time.perf_counter() - t0) * 1000))
+        return 0
+
+    for raw_line in stdin_bytes.decode("utf-8", errors="ignore").splitlines():
+        parts = raw_line.split()
+        if len(parts) < 4:
+            continue
+        _local_ref, local_sha, remote_ref, remote_sha = parts[:4]
+        if remote_ref not in ("refs/heads/main", "refs/heads/master"):
+            continue
+        if set(local_sha) == {"0"}:
+            _record_event("git", "pre-push", "deny", "git_force_push", int((time.perf_counter() - t0) * 1000))
+            print(f"[TEAM-GUARD] 严禁删除受保护主干分支 {remote_ref}。", file=sys.stderr)
+            return 1
+        if remote_sha and set(remote_sha) != {"0"}:
+            anc = _run_git(str(repo_root), ["merge-base", "--is-ancestor", remote_sha, local_sha], timeout=3.0)
+            if anc.returncode != 0:
+                _record_event("git", "pre-push", "deny", "git_force_push", int((time.perf_counter() - t0) * 1000))
+                print(
+                    f"[TEAM-GUARD] 严禁对受保护主干分支 {remote_ref} 执行非快进强推（force push）。",
+                    file=sys.stderr,
+                )
+                return 1
+    _record_event("git", "pre-push", "allow", "", int((time.perf_counter() - t0) * 1000))
+    return 0
 
 
 def _check_dirty_git_destructive(raw_cwd: str, cmd: str) -> str | None:
@@ -959,6 +1110,32 @@ def _run_stats_cli(args: list[str]) -> int:
         "p95": latencies[min(n_lat - 1, int(n_lat * 0.95))] if n_lat else 0,
         "max": latencies[-1] if n_lat else 0,
     }
+    diagnostics: list[dict] = []
+    is_default_file = not custom_file and ep.resolve() == (pathlib.Path(__file__).resolve().parent / "events.jsonl").resolve()
+    if is_default_file and len(rows) >= 20 and by_host.get("codex", 0) == 0:
+        codex_hooks = pathlib.Path.home() / ".codex" / "hooks.json"
+        try:
+            if codex_hooks.is_file() and "team-guard" in codex_hooks.read_text(encoding="utf-8", errors="ignore").lower():
+                diagnostics.append({
+                    "code": "codex_zero_events",
+                    "severity": "warn",
+                    "message": "Codex 已挂载 team-guard 但遥测为 0：请运行 install_hooks.py --check 核查 Codex /hooks 审批状态，并由全局 Git pre-commit/pre-push 兜底。",
+                })
+        except OSError:
+            pass
+    if bypass_count >= 5 and rows and bypass_count > len(rows) * 0.05:
+        diagnostics.append({
+            "code": "high_bypass_rate",
+            "severity": "warn",
+            "message": f"TEAM_GUARD 旁路次数偏高 ({bypass_count}/{len(rows)})，请复核是否规则误拦过多。",
+        })
+    if lat_summary["p95"] > 500:
+        diagnostics.append({
+            "code": "high_p95_latency",
+            "severity": "warn",
+            "message": f"team-guard p95 延迟偏高 ({lat_summary['p95']}ms > 500ms)。",
+        })
+
     report = {
         "events_file": str(ep),
         "total_events": len(rows),
@@ -970,6 +1147,7 @@ def _run_stats_cli(args: list[str]) -> int:
         "autofixes_by_tool": dict(sorted(autofixes_by_tool.items(), key=lambda kv: -kv[1])),
         "bypass_count": bypass_count,
         "latency_ms": lat_summary,
+        "diagnostics": diagnostics,
     }
     if as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -984,6 +1162,8 @@ def _run_stats_cli(args: list[str]) -> int:
             print("  warns_by_rule:", report["warns_by_rule"])
         if report["autofixes_by_tool"]:
             print("  autofixes_by_tool:", report["autofixes_by_tool"])
+        for diag in diagnostics:
+            print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")
     return 0
 
 
@@ -1249,6 +1429,10 @@ def _emit_inject(host: str, event: str, text: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) > 1 and argv[1] == "--git-pre-commit":
+        return _handle_git_pre_commit(argv[2:])
+    if len(argv) > 1 and argv[1] == "--git-pre-push":
+        return _handle_git_pre_push(argv[2:])
     if len(argv) > 1 and argv[1].startswith("--"):
         return _run_stats_cli(argv[1:])
 

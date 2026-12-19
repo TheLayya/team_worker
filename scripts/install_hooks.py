@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import stat
+import subprocess
 import sys
 
 ALL_HOSTS = ("claude", "codex", "antigravity")
@@ -313,11 +314,149 @@ def _sync_antigravity(
     return {"path": str(cfg_path), "changed": changed, "backup": bak}
 
 
+def _git_global_env(home: pathlib.Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_CONFIG_GLOBAL"] = str(home / ".gitconfig")
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    return env
+
+
+def _git_hooks_dir(install_dir: pathlib.Path) -> pathlib.Path:
+    return install_dir / "git-hooks"
+
+
+def _git_hook_script_content(hook_name: str, python_exec: str, guard_path: pathlib.Path) -> str:
+    py_posix = python_exec.replace("\\", "/")
+    guard_posix = guard_path.as_posix()
+    subcmd = "--git-pre-commit" if hook_name == "pre-commit" else "--git-pre-push"
+    return (
+        "#!/bin/sh\n"
+        f'if [ -x "{py_posix}" ]; then\n'
+        f'  exec "{py_posix}" -I -S -X utf8 -B "{guard_posix}" {subcmd} "$@"\n'
+        "fi\n"
+        'if command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then\n'
+        f'  exec python -I -S -X utf8 -B "{guard_posix}" {subcmd} "$@"\n'
+        "fi\n"
+        'if command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then\n'
+        f'  exec python3 -I -S -X utf8 -B "{guard_posix}" {subcmd} "$@"\n'
+        "fi\n"
+        "exit 0\n"
+    )
+
+
+def _get_global_git_hooks_path(home: pathlib.Path) -> str:
+    try:
+        r = subprocess.run(
+            ["git", "config", "--global", "--get", "core.hooksPath"],
+            env=_git_global_env(home),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=5.0,
+        )
+        if r.returncode == 0:
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _set_global_git_hooks_path(home: pathlib.Path, value: str | None) -> bool:
+    cmd = (
+        ["git", "config", "--global", "core.hooksPath", value]
+        if value
+        else ["git", "config", "--global", "--unset", "core.hooksPath"]
+    )
+    try:
+        r = subprocess.run(cmd, env=_git_global_env(home), capture_output=True, timeout=5.0)
+        return r.returncode == 0 or (value is None and r.returncode == 5)
+    except Exception:
+        return False
+
+
+def _norm_hook_path(p: str) -> str:
+    return p.strip().replace("\\", "/").rstrip("/").lower()
+
+
+def _check_codex_approval(home: pathlib.Path, cfg_path: pathlib.Path, data: dict) -> tuple[bool | None, list[str]]:
+    toml_path = home / ".codex" / "config.toml"
+    if not toml_path.is_file():
+        return None, []
+    try:
+        toml_txt = toml_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None, []
+    if "[hooks.state" not in toml_txt:
+        return None, []
+
+    ev_map = {
+        "SessionStart": "session_start",
+        "PreToolUse": "pre_tool_use",
+        "PostToolUse": "post_tool_use",
+        "SubagentStart": "subagent_start",
+    }
+    hooks_obj = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks_obj, dict):
+        return None, []
+
+    expected: list[tuple[str, str]] = []
+    for ev_name, ev_snake in ev_map.items():
+        groups = hooks_obj.get(ev_name)
+        if not isinstance(groups, list):
+            continue
+        for g_idx, grp in enumerate(groups):
+            if not isinstance(grp, dict):
+                continue
+            subhooks = grp.get("hooks")
+            if not isinstance(subhooks, list):
+                continue
+            for h_idx, h_item in enumerate(subhooks):
+                if isinstance(h_item, dict) and "team-guard" in str(h_item.get("command") or "").lower():
+                    expected.append((ev_name, f"{ev_snake}:{g_idx}:{h_idx}"))
+
+    if not expected:
+        return False, list(ev_map.keys())
+
+    # Parse [hooks.state.'<path>:<ev>:<g>:<h>'] sections and collect approved suffixes
+    cfg_norm = _norm_hook_path(str(cfg_path))
+    approved_suffixes: set[str] = set()
+    cur_suffix: str | None = None
+    cur_enabled = False
+
+    def _flush() -> None:
+        if cur_suffix and cur_enabled:
+            approved_suffixes.add(cur_suffix)
+
+    for raw_line in toml_txt.splitlines():
+        s = raw_line.strip()
+        if s.startswith("["):
+            _flush()
+            cur_suffix = None
+            cur_enabled = False
+            m = re.match(r"""^\[hooks\.state\.(?:'([^']+)'|"([^"]+)")\]$""", s)
+            if m:
+                full_key = (m.group(1) or m.group(2) or "").replace("\\", "/")
+                parts = full_key.rsplit(":", 3)
+                if len(parts) == 4:
+                    k_path, k_ev, k_g, k_h = parts
+                    if _norm_hook_path(k_path) == cfg_norm or k_path.lower().endswith("/.codex/hooks.json"):
+                        cur_suffix = f"{k_ev}:{k_g}:{k_h}"
+        elif cur_suffix is not None and re.match(r"^enabled\s*=\s*true\b", s, re.I):
+            cur_enabled = True
+    _flush()
+
+    unapproved = [ev_name for ev_name, suffix in expected if suffix not in approved_suffixes]
+    return len(unapproved) == 0, list(dict.fromkeys(unapproved))
+
+
 def _check_host_status(
     host: str,
     cfg_path: pathlib.Path,
     install_dir: pathlib.Path,
     ext: str,
+    home: pathlib.Path | None = None,
 ) -> dict:
     info: dict = {"path": str(cfg_path), "exists": cfg_path.is_file(), "installed": False}
     if not cfg_path.is_file():
@@ -343,6 +482,11 @@ def _check_host_status(
                 missing.append(ev_name)
         info["missing_events"] = missing
         info["installed"] = not missing
+        if host == "codex" and home is not None:
+            approved, unapproved = _check_codex_approval(home, cfg_path, data)
+            if approved is not None:
+                info["approved_in_config"] = approved
+                info["unapproved_events"] = unapproved
         return info
 
     tg = data.get("team-guard")
@@ -401,7 +545,11 @@ def run_installer(args: argparse.Namespace) -> dict:
         "orca_detected": orca_detected,
         "controller_bots": controller_bots,
         "hosts": {},
+        "warnings": [],
     }
+    manage_git_hooks = not bool(getattr(args, "no_git_hooks", False))
+    git_hooks_dir = _git_hooks_dir(install_dir)
+    git_hooks_posix = git_hooks_dir.as_posix()
 
     if mode == "check":
         guard_ok = (install_dir / "team_guard.py").is_file()
@@ -415,7 +563,23 @@ def run_installer(args: argparse.Namespace) -> dict:
         result["guard_script_present"] = guard_ok
         result["config_valid"] = cfg_ok
         for h in hosts:
-            result["hosts"][h] = _check_host_status(h, _host_config_path(home, h), install_dir, ext)
+            h_info = _check_host_status(h, _host_config_path(home, h), install_dir, ext, home=home)
+            result["hosts"][h] = h_info
+            if h == "codex" and h_info.get("approved_in_config") is False:
+                unapp = ", ".join(h_info.get("unapproved_events") or [])
+                result["warnings"].append(
+                    f"Codex CLI has unapproved team-guard hooks ({unapp}). "
+                    "Open /hooks inside Codex to approve them; standard Git pre-commit/pre-push hooks stay active meanwhile."
+                )
+        cur_hooks_path = _get_global_git_hooks_path(home)
+        result["git_hooks"] = {
+            "enabled": manage_git_hooks,
+            "hooks_path": str(git_hooks_dir),
+            "pre_commit_present": (git_hooks_dir / "pre-commit").is_file(),
+            "pre_push_present": (git_hooks_dir / "pre-push").is_file(),
+            "global_hooks_path": cur_hooks_path,
+            "global_configured": bool(cur_hooks_path and _norm_hook_path(cur_hooks_path) == _norm_hook_path(git_hooks_posix)),
+        }
         result["all_installed"] = (
             guard_ok
             and cfg_ok
@@ -441,6 +605,35 @@ def run_installer(args: argparse.Namespace) -> dict:
             except Exception:
                 existing_cfg = {}
 
+        prev_git_hooks_path = existing_cfg.get("previous_git_hooks_path")
+        if not isinstance(prev_git_hooks_path, str):
+            prev_git_hooks_path = ""
+
+        git_hooks_res: dict = {"enabled": manage_git_hooks, "hooks_path": str(git_hooks_dir), "global_configured": False}
+        if manage_git_hooks:
+            cur_hp = _get_global_git_hooks_path(home)
+            if cur_hp and _norm_hook_path(cur_hp) != _norm_hook_path(git_hooks_posix) and not prev_git_hooks_path:
+                prev_git_hooks_path = cur_hp
+            git_hooks_dir.mkdir(parents=True, exist_ok=True)
+            written_git: list[str] = []
+            for h_name in ("pre-commit", "pre-push"):
+                hp = git_hooks_dir / h_name
+                hp.write_bytes(_git_hook_script_content(h_name, args.python, dst_guard).encode("utf-8"))
+                try:
+                    os.chmod(hp, 0o755)
+                except OSError:
+                    pass
+                written_git.append(str(hp))
+            configured = _set_global_git_hooks_path(home, git_hooks_posix)
+            git_hooks_res = {
+                "enabled": True,
+                "hooks_path": str(git_hooks_dir),
+                "scripts": written_git,
+                "global_configured": configured,
+                "previous_git_hooks_path": prev_git_hooks_path,
+            }
+        result["git_hooks"] = git_hooks_res
+
         cfg_obj = {
             "orca_detected": orca_detected,
             "controller_bots": controller_bots,
@@ -450,6 +643,7 @@ def run_installer(args: argparse.Namespace) -> dict:
             "allow_bot_root_files": existing_cfg.get("allow_bot_root_files")
             if isinstance(existing_cfg.get("allow_bot_root_files"), list)
             else [],
+            "previous_git_hooks_path": prev_git_hooks_path,
         }
         config_path.write_text(json.dumps(cfg_obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
@@ -490,6 +684,38 @@ def run_installer(args: argparse.Namespace) -> dict:
                 wp.unlink()
                 removed_wrappers.append(str(wp))
     result["removed_wrappers"] = removed_wrappers
+
+    if manage_git_hooks:
+        removed_git: list[str] = []
+        for h_name in ("pre-commit", "pre-push"):
+            hp = git_hooks_dir / h_name
+            if hp.is_file():
+                hp.unlink()
+                removed_git.append(str(hp))
+        try:
+            if git_hooks_dir.is_dir() and not any(git_hooks_dir.iterdir()):
+                git_hooks_dir.rmdir()
+        except OSError:
+            pass
+        cur_hp = _get_global_git_hooks_path(home)
+        prev_hp = ""
+        if config_path.is_file():
+            try:
+                loaded_cfg, _ = _read_json_dict(config_path)
+                raw_prev = loaded_cfg.get("previous_git_hooks_path")
+                if isinstance(raw_prev, str) and raw_prev.strip():
+                    prev_hp = raw_prev.strip()
+            except Exception:
+                prev_hp = ""
+        restored = False
+        if cur_hp and _norm_hook_path(cur_hp) == _norm_hook_path(git_hooks_posix):
+            restored = _set_global_git_hooks_path(home, prev_hp or None)
+        result["git_hooks"] = {
+            "enabled": True,
+            "removed_scripts": removed_git,
+            "restored_previous": prev_hp or None,
+            "global_hooks_updated": restored,
+        }
     return result
 
 
@@ -505,6 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--os", choices=["auto", "windows", "posix"], default="auto", help="Wrapper style")
     parser.add_argument("--hosts", default="", help="Comma-separated hosts (claude,codex,antigravity)")
     parser.add_argument("--controller", action="append", default=None, help="Explicit controller bot dir name (repeatable)")
+    parser.add_argument("--no-git-hooks", action="store_true", help="Skip managing global Git pre-commit/pre-push hooksPath")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary")
     return parser
 

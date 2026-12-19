@@ -94,10 +94,10 @@ python -X utf8 -B scripts/team_review.py --dir reviews --summary --period month 
 4. 不靠跳过断言或只看退出码判成功。工具缺失就换可用方法，服务缺失可用替身验证局部，明确哪些集成尚未实测。
 5. 外部阻塞未变就别空转。保留能用的部分，说清失败点、影响和继续所需的最小条件，不把可自行排查的问题交还用户。
 6. **运行时与交付实操红线**：
-   - UI 改动必须同时核验桌面端与移动端（`390x844`）的弹窗/抽屉可见性，并确认上线后的新资源包已生效，不拿旧缓存当通过。
+   - UI 改动必须同时核验桌面端（`1280/1440`）与移动端（`390x844`）的弹窗/抽屉可见性，并确认上线后的新资源包已生效，不拿旧缓存当通过；状态类产品大版本签收前，克隆真实数据至隔离容器，在桌面与移动端全按钮点穿增删改及到期/离线清理路径，断言零 4xx/5xx 与零控制台报错。
    - 核心交付必须沿真实用户链路端到端跑通；排查网络或连通性问题时，在多源对比或目标侧抓包确认前，不把原因甩锅给外部防火墙。
    - 构建与排障优先复用本机缓存，不盲目清空并重装全部依赖。
-   - 独立评审聚焦轻量 Diff 与接口/行为契约审查，不重复跑重型浏览器端到端套件。
+   - 独立评审聚焦轻量 Diff 与接口/行为契约审查，不重复跑重型浏览器端到端套件；复用评审会话时严格按本单 Diff 与范围独立判责，不沿用前单禁改清单。
 
 ## 例：订单页“只看待付款”
 
@@ -156,20 +156,21 @@ Windows PowerShell 用 `& '<Skill绝对路径>\run.cmd' project [项目目录]`�
 - `pytest_vitest_json.py`：将 pytest 结果转换为 Vitest 格式。
 - `customer_signoff.py`：离线检查签收记录格式，不验证身份。
 - `team_review.py`：周评审，月度汇总；支持单记录校验、目录汇总和不可直接通过的模板。
-- `install_hooks.py`：跨平台安装/检查/卸载 team-guard Hook，按检测到的宿主生成 wrapper；`TEAM_GUARD=off` 旁路。
-- `verify_ready.py`：独立审前/提交前 6 项机检 CLI（`--base <ref>` / `--json`），对源码与测试一视同仁检查 BOM、UTF-8 与 GBK 双重乱码、冲突标记、语法/JSON/本地 `oxfmt`/`oxlint`、前端静态产物同步、禁用审计产物，以及第 6 项 `test_integrity`（拦截新增未标注 `team-guard: allow-skip` 的 test skip / `@ts-nocheck`）。
+- `install_hooks.py`：跨平台安装/检查/卸载 team-guard Hook，默认同时挂载标准 Git `pre-commit`/`pre-push` 链式钩子（保留仓库原有 `.git/hooks/*` 与 `previous_git_hooks_path`，支持 `--no-git-hooks`），`--check` 诚实核验 Codex `/hooks` 审批态（绝不伪造 `trusted_hash`）；`TEAM_GUARD=off` 旁路。
+- `verify_ready.py`：独立审前/提交前 7 项机检 CLI（`--base <ref>` / `--json`），对源码与测试一视同仁检查 BOM、UTF-8 与 GBK 双重乱码、冲突标记、语法/JSON/本地 `oxfmt`/`oxlint`、前端静态产物同步、禁用审计产物、第 6 项 `test_integrity`（拦截新增未标注 `team-guard: allow-skip` 的 test skip / `@ts-nocheck`），以及第 7 项非阻断告警 `error_swallowing_risks`（检出新增空 `catch` 与裸 `except: pass`，支持 `team-guard: allow-empty-catch`）。
 - `run` / `run.cmd`：本地入口；`run test` 跑随包测试，`run project` 只读定位项目。
 
 公开发行快照不附内部安装、知识库与 CI 脚本；工程红线 Hook 见 `hooks/`，包内自检用随包测试与 `quick_validate`。
 
-## team-guard v3.1 工程红线 Hook（可选）
+## team-guard v4.0 工程红线 Hook（可选）
 
 `hooks/team_guard.py`、`scripts/verify_ready.py` 与 `scripts/install_hooks.py` 为 Claude Code、Codex、Antigravity 提供统一的 `PreToolUse`、`PostToolUse` 与 `SessionStart` / `SubagentStart` 拦截和上下文注入：
 
 - **写入编码保护**：拦 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档，统一 UTF-8 无 BOM 纯 LF。
 - **源码与测试统一门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件一视同仁检查 BOM、UTF-8→GBK 双重乱码、JSON 语法、本地 `oxfmt`/`oxlint` 及前端静态产物同步；v3.1 新增基于 `gb18030 -> utf-8` 往返算法校验的短 UI 中文乱码拦截（对简/繁/日文零误报，直接还原疑似原词），刻意构造的测试夹具支持行级 `team-guard: allow-mojibake`。
 - **防奖赏作弊与 Git 安全**（参考 `karanb192/claude-code-hooks`）：拦 `--no-verify`/`-n`、裸 `--force`/`-f`、`main`/`master` 强推、脏工作区破坏性 `reset`/`checkout --`/`restore`/`clean -f`，以及未标注 `team-guard: allow-skip` 的新增 test skip / `@ts-nocheck`（对应 `verify_ready.py` 第 6 项 `test_integrity`）。
-- **防高危绕过与隐私安全遥测**（参考 `disler/claude-code-hooks-multi-agent-observability`）：禁止用 `sqlite3`/`psql`/`mysql` 裸写敏感字段、拦控制字符截断（`\a`/`\b`）；本地遥测默认不记敏感路径、命令或提示词正文，可用 `--stats` 查看与重置；会话启动自动注入 `AGENTS.md` / `PRODUCT-STATUS.md`（模板见 `templates/`）与代码地图。
+- **标准 Git 链式钩子与审批诚实核验（v4.0）**：`install_hooks.py --apply` 默认挂载跨平台标准 Git `pre-commit` / `pre-push` 链式钩子（补齐部分 CLI 跳过未审批 Hook 的盲区，链式保留仓库原有 `.git/hooks/*` 与 `previous_git_hooks_path`，支持 `--no-git-hooks`）；`--check` 诚实检测 Codex `/hooks` 审批态（绝不伪造 `trusted_hash`）；`verify_ready.py` 新增第 7 项非阻断告警 `error_swallowing_risks`（检出新增空 `catch` 与裸 `except: pass`，支持 `team-guard: allow-empty-catch`）。
+- **防高危绕过与隐私安全遥测**（参考 `disler/claude-code-hooks-multi-agent-observability`）：禁止用 `sqlite3`/`psql`/`mysql` 裸写敏感字段、拦控制字符截断（`\a`/`\b`）；本地遥测默认不记敏感路径、命令或提示词正文，`--stats` 新增 `diagnostics`（如 `codex_zero_events`、高旁路率、高 p95 延迟）并支持 `--reset`；会话启动自动注入 `AGENTS.md` / `PRODUCT-STATUS.md`（模板见 `templates/`）与代码地图。
 
 安装器只在检测到的宿主上生成 wrapper，不改动既有用户 Hook：
 
@@ -182,4 +183,4 @@ python hooks/team_guard.py --stats [--json] [--reset]
 TEAM_GUARD=off <命令>
 ```
 
-`--home`、`--os windows|posix`、`--hosts` 可覆盖默认行为；`TEAM_GUARD_AUTOFIX=off` 可关闭 PostToolUse 自动格式化；随包测试在临时目录自建 wrapper，不触碰真实宿主配置。
+`--home`、`--os windows|posix`、`--hosts`、`--no-git-hooks` 可覆盖默认行为；`TEAM_GUARD_AUTOFIX=off` 可关闭 PostToolUse 自动格式化；随包测试在临时目录自建 wrapper 并用 `GIT_CONFIG_GLOBAL` 隔离，不触碰真实宿主配置。

@@ -100,10 +100,10 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 | [scripts/team_review.py](scripts/team_review.py) | 校验并汇总周度 / 月度复盘 JSON 记录，支持输出模板 | `--input <file>`、`--dir <dir> --summary`、`--template` |
 | [scripts/customer_signoff.py](scripts/customer_signoff.py) | 离线检查签收记录 JSON 的字段完整性 | `python -I -S -X utf8 -B scripts/customer_signoff.py <record.json>`（Bash 亦可用 `bash run signoff <record.json>`，Windows 请直调脚本） |
 | [scripts/pytest_vitest_json.py](scripts/pytest_vitest_json.py) | 将 `pytest` 结果转换为 Vitest JSON 格式（默认生成 `.acceptance/pytest-report.json`） | `python -X utf8 -B -m pytest -p no:cacheprovider -p scripts.pytest_vitest_json tests -q` |
-| [scripts/install_hooks.py](scripts/install_hooks.py) | 为 Claude Code、Codex、Antigravity 安装 / 检查 / 卸载可选的工程红线 Hook | `python scripts/install_hooks.py --apply` / `--check` / `--uninstall`；`TEAM_GUARD=off` 旁路 |
-| [scripts/verify_ready.py](scripts/verify_ready.py) | 独立审前 / 提交前 6 项机检：BOM/UTF-8 与 GBK 双重乱码（源码与测试一视同仁）、冲突标记、语法/JSON/编译与本地 `oxfmt`/`oxlint`、前端静态产物同步、禁用审计产物，以及第 6 项 `test_integrity`（防新增未标注 test skip / `@ts-nocheck`） | `python -X utf8 -B scripts/verify_ready.py [dir] [--base <ref>] --json` |
+| [scripts/install_hooks.py](scripts/install_hooks.py) | 为 Claude Code、Codex、Antigravity 安装 / 检查 / 卸载工程红线 Hook，并默认挂载跨平台标准 Git `pre-commit`/`pre-push` 链式钩子（`--check` 诚实检测 Codex `/hooks` 审批态，支持 `--no-git-hooks`） | `python scripts/install_hooks.py --apply` / `--check` / `--uninstall`；`TEAM_GUARD=off` 旁路 |
+| [scripts/verify_ready.py](scripts/verify_ready.py) | 独立审前 / 提交前 7 项机检：BOM/UTF-8 与 GBK 双重乱码（源码与测试一视同仁）、冲突标记、语法/JSON/编译与本地 `oxfmt`/`oxlint`、前端静态产物同步、禁用审计产物、第 6 项 `test_integrity`（防新增未标注 test skip / `@ts-nocheck`），以及第 7 项非阻断告警 `error_swallowing_risks`（检出新增空 `catch` / 裸 `except: pass`，支持 `team-guard: allow-empty-catch`） | `python -X utf8 -B scripts/verify_ready.py [dir] [--base <ref>] --json` |
 
-### 可选：工程红线 Hook（`hooks/`，v3.1）
+### 可选：工程红线 Hook（`hooks/`，v4.0）
 
 `hooks/team_guard.py`、`scripts/verify_ready.py` 与 `scripts/install_hooks.py` 可选启用，为 Claude Code、Codex、Antigravity 提供统一的 `PreToolUse`、`PostToolUse` 与 `SessionStart` / `SubagentStart` 护栏，安装器只在检测到的宿主上生成 wrapper，不改动既有用户 Hook：
 
@@ -111,19 +111,21 @@ git clone https://github.com/TheLayya/team_worker.git ~/.agents/skills/productio
 - **源码与测试一视同仁的质量门禁**：`PostToolUse`、`git commit` 与 `verify_ready.py` 对源码及测试文件统一检查 UTF-8 BOM、UTF-8→GBK 双重编码乱码、JSON 语法、Python 语法/冲突标记、本地 `oxfmt`/`oxlint`（及 `ruff`/`gofmt`/`biome`/`eslint`，可用 `TEAM_GUARD_AUTOFIX=off` 关闭自动格式化）与前端受跟踪静态产物同步；v3.1 新增基于 `gb18030 -> utf-8` 往返算法校验的短 UI 中文乱码拦截（对简/繁/日文零误报，直接还原疑似原词），刻意构造的乱码测试夹具支持行级 `team-guard: allow-mojibake`。
 - **防奖赏作弊（Reward Hacking）与 Git 安全**（参考 `karanb192/claude-code-hooks`）：拦截 `git commit --no-verify` / `-n`、裸 `git push --force` / `-f`、`main`/`master` 强推、脏工作区破坏性 `git reset --hard` / `checkout --` / `restore` / `clean -f`，以及未标注 `team-guard: allow-skip` 的新增 test skip / `@ts-nocheck`（对应 `verify_ready.py` 第 6 项 `test_integrity`）。
 - **防高危绕过与误操作**：禁止用 `sqlite3`/`psql`/`mysql` 裸写加密或鉴权敏感字段、拦截命令行转义破坏控制字符（`\a`/`\b`）导致的截断、拦住计划外形式审计产物与多层嵌套派单。
-- **隐私安全本地遥测与统计**（参考 `disler/claude-code-hooks-multi-agent-observability`）：本地记录命中规则与耗时分位，默认不记录敏感路径、命令或提示词正文；可随时用 `--stats` 查看或重置。
-- **会话上下文与交付经验注入**：启动时自动读取目标项目根目录 `AGENTS.md`、`PRODUCT-STATUS.md`（参考 `templates/`）与轻量代码符号地图，提醒关键交付习惯（UI 同时核验桌面与移动端 `390x844` 弹窗/抽屉可见性与新资源包生效、核心交付必跑真实用户链路、多源或目标侧抓包确认前不甩锅外部防火墙、优先复用本机缓存而非重装依赖、独立评审仅做轻量 Diff/契约审查不重跑重型浏览器套件）。
+- **标准 Git 链式钩子与诚实审批检测（v4.0）**：`install_hooks.py --apply` 默认同时安装跨平台标准 Git `pre-commit` / `pre-push` 链式钩子（补齐部分 CLI 跳过未审批 Hook 的盲区，链式保留仓库原有 `.git/hooks/*` 与 `previous_git_hooks_path`，支持 `--no-git-hooks` 关闭，测试用 `GIT_CONFIG_GLOBAL` 隔离）；`--check` 诚实核验 Codex `/hooks` 审批态（绝不伪造 `trusted_hash`）。
+- **静默吞错告警（v4.0）**：`verify_ready.py` 新增第 7 项非阻断告警 `error_swallowing_risks`，检出新增空 `catch` 与裸 `except: pass`（确需忽略时标注 `team-guard: allow-empty-catch`）。
+- **隐私安全本地遥测与诊断统计**（参考 `disler/claude-code-hooks-multi-agent-observability`）：本地记录命中规则与耗时分位，默认不记录敏感路径、命令或提示词正文；`--stats` 新增 `diagnostics`（如 `codex_zero_events`、高旁路率、高 p95 延迟）并支持 `--reset`。
+- **会话上下文与交付经验注入**：启动时自动读取目标项目根目录 `AGENTS.md`、`PRODUCT-STATUS.md`（参考 `templates/`）与轻量代码符号地图，提醒关键交付习惯（状态类产品大版本签收前克隆真实数据至隔离容器，按 `1280/1440` 桌面与 `390x844` 移动端全按钮点穿增删改与到期/离线清理并断言零 4xx/5xx 与零控制台报错；UI 核验弹窗/抽屉可见性与新资源包生效；核心交付必跑真实用户链路；多源或目标侧抓包确认前不甩锅外部防火墙；优先复用本机缓存而非重装依赖；独立评审与复用评审会话须严格按本单 Diff 与范围独立判责，不沿用前单禁改清单且不重跑重型浏览器套件）。
 
 ```sh
 python scripts/install_hooks.py --apply      # 生成 wrapper 并挂载
 python scripts/install_hooks.py --check      # 只读核对是否就绪
 python scripts/install_hooks.py --uninstall  # 卸下 team-guard，保留用户 Hook
-python -X utf8 -B scripts/verify_ready.py . --json       # 独立运行 6 项审前 / 提交前机检
+python -X utf8 -B scripts/verify_ready.py . --json       # 独立运行 7 项审前 / 提交前机检
 python hooks/team_guard.py --stats [--json] [--reset]    # 查看或重置隐私安全本地遥测统计
 TEAM_GUARD=off <命令>                        # 临时旁路本次拦截
 ```
 
-`--home`、`--os windows|posix`、`--hosts` 可覆盖默认行为；随包测试在临时目录自建 wrapper，不触碰真实宿主配置。
+`--home`、`--os windows|posix`、`--hosts`、`--no-git-hooks` 可覆盖默认行为；随包测试在临时目录自建 wrapper 并用 `GIT_CONFIG_GLOBAL` 隔离，不触碰真实宿主配置。
 
 ### 10 个岗位校验器（`role-tools/`）
 

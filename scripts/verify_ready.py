@@ -22,6 +22,9 @@ GBK_MOJIBAKE_RE = re.compile(
 NON_ASCII_CHUNK_RE = re.compile(r"[^\x00-\x7f]{3,}")
 ALLOW_MOJIBAKE_MARK = "team-guard: allow-mojibake"
 ALLOW_SKIP_MARK = "team-guard: allow-skip"
+ALLOW_EMPTY_CATCH_MARK = "team-guard: allow-empty-catch"
+EMPTY_CATCH_RE = re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:/\*.*?\*/\s*|//[^\n]*)?\}")
+PY_EXCEPT_PASS_RE = re.compile(r"^\s*except\s*:\s*pass\b")
 TEST_SKIP_RE = re.compile(
     r"(?:@pytest\.mark\.skip\b(?!if)|pytest\.skip\s*\(|@unittest\.skip\b(?!If|Unless)|"
     r"self\.skipTest\s*\(|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|"
@@ -130,10 +133,11 @@ def _find_mojibake_issue(text: str, rel: str, scope: str) -> str | None:
     return None
 
 
-def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str], list[str]]:
+def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[list[str], list[str], list[str], list[str]]:
     mojibake_errs: list[str] = []
     conflict_errs: list[str] = []
     integrity_errs: list[str] = []
+    swallow_warns: list[str] = []
     specs = [["diff", "--cached", "-U0"], ["diff", "-U0"]]
     if base_ref:
         specs.insert(0, ["diff", "-U0", f"{base_ref}...HEAD"])
@@ -158,12 +162,18 @@ def _check_diff_added_lines(root: pathlib.Path, base_ref: str | None) -> tuple[l
             if issue:
                 mojibake_errs.append(issue)
             cur_norm = cur_file.replace("\\", "/").lower()
+            is_test = _is_test_relpath(cur_norm)
             if ALLOW_SKIP_MARK not in added:
-                if _is_test_relpath(cur_norm) and TEST_SKIP_RE.search(added):
+                if is_test and TEST_SKIP_RE.search(added):
                     integrity_errs.append(f"{cur_file}: added test skip/ignore marker without {ALLOW_SKIP_MARK}")
                 elif cur_norm.endswith((".ts", ".tsx")) and TS_NOCHECK_RE.search(added):
                     integrity_errs.append(f"{cur_file}: added @ts-nocheck without {ALLOW_SKIP_MARK}")
-    return mojibake_errs, conflict_errs, integrity_errs
+            if not is_test and ALLOW_EMPTY_CATCH_MARK not in added:
+                if cur_norm.endswith((".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte")) and EMPTY_CATCH_RE.search(added):
+                    swallow_warns.append(f"{cur_file}: empty catch block may swallow errors (annotate {ALLOW_EMPTY_CATCH_MARK} if intentional)")
+                elif cur_norm.endswith(".py") and PY_EXCEPT_PASS_RE.search(added):
+                    swallow_warns.append(f"{cur_file}: bare except: pass may swallow errors (annotate {ALLOW_EMPTY_CATCH_MARK} if intentional)")
+    return mojibake_errs, conflict_errs, integrity_errs, swallow_warns
 
 
 def _find_local_bin(root: pathlib.Path, name: str) -> str | None:
@@ -192,7 +202,7 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
     checks: dict[str, dict] = {}
 
     # 1. UTF-8, BOM & mojibake (all changed text & test files + diff added lines)
-    moj_errs, conf_errs, integ_errs = _check_diff_added_lines(repo_root, base_ref)
+    moj_errs, conf_errs, integ_errs, swallow_warns = _check_diff_added_lines(repo_root, base_ref)
     for rel in changed:
         fpath = repo_root / rel
         if not fpath.is_file() or fpath.stat().st_size > 500_000:
@@ -367,6 +377,10 @@ def verify_repo(project_dir: str = ".", base_ref: str | None = None) -> dict:
     integ_errs = list(dict.fromkeys(integ_errs))
     checks["test_integrity"] = {"status": "failed" if integ_errs else "passed", "errors": integ_errs}
 
+    # 7. Non-blocking error-swallowing risk warning (empty catch / bare except: pass)
+    swallow_warns = list(dict.fromkeys(swallow_warns))
+    checks["error_swallowing_risks"] = {"status": "warn" if swallow_warns else "passed", "warnings": swallow_warns}
+
     ok = all(v["status"] != "failed" for v in checks.values())
     return {
         "ok": ok,
@@ -393,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {name}: {info['status']}")
             for err in info.get("errors", []):
                 print(f"      * {err}")
+            for warn in info.get("warnings", []):
+                print(f"      ! {warn}")
             for note in info.get("notes", []):
                 print(f"      note: {note}")
     return 0 if res["ok"] else 1

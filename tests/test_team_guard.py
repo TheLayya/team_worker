@@ -1488,5 +1488,243 @@ class TeamGuardTests(unittest.TestCase):
             self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
             self.assertTrue(json.loads(r_ok.stdout)["ok"])
 
+    def test_standard_git_hooks_pre_commit_and_pre_push_with_chaining(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            home = td_path / "home"
+            (home / ".claude").mkdir(parents=True)
+            rc_app, res_app, err_app = _run_installer(
+                ["--apply", "--home", str(home), "--hosts", "claude", "--json"]
+            )
+            self.assertEqual(rc_app, 0, err_app)
+            gh_dir = pathlib.Path(res_app["git_hooks"]["hooks_path"])
+            self.assertTrue(res_app["git_hooks"]["global_configured"], res_app)
+            for h_name in ("pre-commit", "pre-push"):
+                raw = (gh_dir / h_name).read_bytes()
+                self.assertNotIn(b"\r", raw)
+
+            ev_file = td_path / "git-events.jsonl"
+            env_git = os.environ.copy()
+            env_git["GIT_CONFIG_GLOBAL"] = str(home / ".gitconfig")
+            env_git["HOME"] = str(home)
+            env_git["USERPROFILE"] = str(home)
+            env_git["TEAM_GUARD_TELEMETRY"] = "1"
+            env_git["TEAM_GUARD_EVENTS_FILE"] = str(ev_file)
+            env_git.pop("TEAM_GUARD", None)
+
+            def _rgit(cwd: pathlib.Path, *args: str, env_override: dict | None = None) -> subprocess.CompletedProcess:
+                e = env_git if env_override is None else {**env_git, **env_override}
+                return subprocess.run(
+                    ["git", "-C", str(cwd), *args],
+                    env=e,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+
+            repo = td_path / "repo"
+            _init_git_repo(repo)
+            _rgit(repo, "checkout", "-b", "main")
+            (repo / "init.py").write_text("x = 1\n", encoding="utf-8")
+            _rgit(repo, "add", "init.py")
+            r_init = _rgit(repo, "commit", "-m", "init")
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+
+            # 1) Block ???? mojibake, short UI GB18030 mojibake, BOM, SyntaxError, and unannotated test skip
+            (repo / "tests").mkdir()
+            skip_mark = "@" + "pytest.mark.skip(reason='x')"
+            garbled_ui = "管理后台".encode("utf-8").decode("gb18030", errors="replace")
+            bad_cases = [
+                ("bad_q.py", 'MSG = "测试????乱码"\n'.encode("utf-8"), "乱码"),  # team-guard: allow-mojibake
+                ("bad_ui.tsx", f'export const L = "{garbled_ui}";\n'.encode("utf-8"), "管理"),
+                ("bad_bom.py", b"\xef\xbb\xbfy = 1\n", "BOM"),
+                ("bad_syn.py", b"def f(:\n", "语法错误"),
+                ("tests/test_sk.py", f"import pytest\n{skip_mark}\ndef test_s():\n    pass\n".encode("utf-8"), "skip"),
+            ]
+            for rel, content, needle in bad_cases:
+                fp = repo / rel
+                fp.write_bytes(content)
+                _rgit(repo, "add", rel)
+                rc_bad = _rgit(repo, "commit", "-m", f"bad {rel}")
+                self.assertNotEqual(rc_bad.returncode, 0, f"Expected git pre-commit to block {rel}")
+                self.assertIn(needle, rc_bad.stderr)
+                _rgit(repo, "reset", "HEAD", "--", rel)
+                fp.unlink()
+
+            # 2) Clean commit succeeds and chains repo-local .git/hooks/pre-commit
+            sentinel = repo / "chained.txt"
+            local_pc = repo / ".git" / "hooks" / "pre-commit"
+            local_pc.parent.mkdir(parents=True, exist_ok=True)
+            local_pc.write_bytes(
+                f'#!/bin/sh\necho ok > "{sentinel.as_posix()}"\nexit 0\n'.encode("utf-8")
+            )
+            os.chmod(local_pc, 0o755)
+            (repo / "good.py").write_text("y = 2\n", encoding="utf-8")
+            _rgit(repo, "add", "good.py")
+            r_good = _rgit(repo, "commit", "-m", "good")
+            self.assertEqual(r_good.returncode, 0, r_good.stderr)
+            self.assertTrue(sentinel.is_file(), "Repo-local pre-commit hook was not chained")
+
+            # Failing local hook blocks commit even on clean code
+            local_pc.write_bytes(b"#!/bin/sh\necho local-fail >&2\nexit 1\n")
+            os.chmod(local_pc, 0o755)
+            (repo / "good2.py").write_text("z = 3\n", encoding="utf-8")
+            _rgit(repo, "add", "good2.py")
+            r_lfail = _rgit(repo, "commit", "-m", "good2")
+            self.assertNotEqual(r_lfail.returncode, 0)
+            self.assertIn("local-fail", r_lfail.stderr)
+            _rgit(repo, "reset", "HEAD", "--", "good2.py")
+            (repo / "good2.py").unlink()
+            local_pc.unlink()
+
+            # 3) Linked git worktree also enforces global pre-commit hook
+            wt = td_path / "wt"
+            r_wt_add = _rgit(repo, "worktree", "add", str(wt), "-b", "wt-feat")
+            self.assertEqual(r_wt_add.returncode, 0, r_wt_add.stderr)
+            (wt / "bad_wt.py").write_text('MSG = "测试????乱码"\n', encoding="utf-8")  # team-guard: allow-mojibake
+            _rgit(wt, "add", "bad_wt.py")
+            r_wt_bad = _rgit(wt, "commit", "-m", "wt bad")
+            self.assertNotEqual(r_wt_bad.returncode, 0, r_wt_bad.stderr)
+            self.assertIn("乱码", r_wt_bad.stderr)
+
+            # TEAM_GUARD=off bypass works and telemetry records git pre-commit
+            r_byp = _rgit(wt, "commit", "-m", "wt bypass", env_override={"TEAM_GUARD": "off"})
+            self.assertEqual(r_byp.returncode, 0, r_byp.stderr)
+            ev_rows = [json.loads(ln) for ln in ev_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertTrue(any(row["host"] == "git" and row["event"] == "pre-commit" and row["decision"] == "deny" for row in ev_rows))
+            self.assertTrue(any(row["host"] == "git" and row["event"] == "pre-commit" and row["decision"] == "bypass" for row in ev_rows))
+
+            # 4) pre-push blocks non-fast-forward force push to main, allows fast-forward main & force feature branch
+            remote = td_path / "remote.git"
+            remote.mkdir()
+            _rgit(remote, "init", "--bare")
+            _rgit(repo, "remote", "add", "origin", str(remote))
+            r_ff = _rgit(repo, "push", "origin", "main")
+            self.assertEqual(r_ff.returncode, 0, r_ff.stderr)
+
+            # Amend main to create non-fast-forward history rewrite
+            (repo / "amend.py").write_text("a = 1\n", encoding="utf-8")
+            _rgit(repo, "add", "amend.py")
+            _rgit(repo, "commit", "--amend", "-m", "rewritten main")
+            r_fp_main = _rgit(repo, "push", "--force", "origin", "main")
+            self.assertNotEqual(r_fp_main.returncode, 0, "Expected pre-push to block force push on main")
+            self.assertIn("refs/heads/main", r_fp_main.stderr)
+
+            # Feature branch force push allowed
+            _rgit(repo, "checkout", "-b", "feat/ok")
+            self.assertEqual(_rgit(repo, "push", "origin", "feat/ok").returncode, 0)
+            (repo / "f2.py").write_text("f = 2\n", encoding="utf-8")
+            _rgit(repo, "add", "f2.py")
+            _rgit(repo, "commit", "--amend", "-m", "rewritten feat")
+            r_fp_feat = _rgit(repo, "push", "--force", "origin", "feat/ok")
+            self.assertEqual(r_fp_feat.returncode, 0, r_fp_feat.stderr)
+
+            # 5) Uninstall removes git-hooks scripts and unsets core.hooksPath
+            rc_un, res_un, err_un = _run_installer(
+                ["--uninstall", "--home", str(home), "--hosts", "claude", "--json"]
+            )
+            self.assertEqual(rc_un, 0, err_un)
+            self.assertEqual(len(res_un["git_hooks"]["removed_scripts"]), 2)
+            self.assertFalse((gh_dir / "pre-commit").exists())
+            r_chk_hp = subprocess.run(
+                ["git", "config", "--global", "--get", "core.hooksPath"],
+                env=env_git,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_chk_hp.returncode, 0)
+
+    def test_codex_approval_honest_check_and_error_swallowing_warn(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            home = td_path / "home"
+            codex_dir = home / ".codex"
+            codex_dir.mkdir(parents=True)
+            cfg_p = codex_dir / "hooks.json"
+            existing = {
+                "hooks": {
+                    ev: [{"hooks": [{"type": "command", "command": "/opt/existing-hook", "timeout": 10}]}]
+                    for ev in ("SessionStart", "PreToolUse", "PostToolUse", "SubagentStart")
+                }
+            }
+            cfg_p.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+            toml_p = codex_dir / "config.toml"
+            cfg_posix = cfg_p.as_posix()
+            base_toml = "[hooks.state]\n\n" + "\n".join(
+                f"[hooks.state.'{cfg_posix}:{ev}:0:0']\nenabled = true\n"
+                for ev in ("session_start", "pre_tool_use", "post_tool_use", "subagent_start")
+            )
+            toml_p.write_text(base_toml, encoding="utf-8")
+
+            rc_a, _, err_a = _run_installer(
+                ["--apply", "--home", str(home), "--hosts", "codex", "--no-git-hooks", "--json"]
+            )
+            self.assertEqual(rc_a, 0, err_a)
+            rc_c1, res_c1, _ = _run_installer(
+                ["--check", "--home", str(home), "--hosts", "codex", "--no-git-hooks", "--json"]
+            )
+            self.assertEqual(rc_c1, 0)
+            self.assertFalse(res_c1["hosts"]["codex"]["approved_in_config"])
+            self.assertEqual(len(res_c1["hosts"]["codex"]["unapproved_events"]), 4)
+            self.assertTrue(res_c1["warnings"])
+
+            # Approve the :1:0 team-guard entries -> approved_in_config becomes True
+            approved_toml = base_toml + "\n" + "\n".join(
+                f"[hooks.state.'{cfg_posix}:{ev}:1:0']\nenabled = true\n"
+                for ev in ("session_start", "pre_tool_use", "post_tool_use", "subagent_start")
+            )
+            toml_p.write_text(approved_toml, encoding="utf-8")
+            rc_c2, res_c2, _ = _run_installer(
+                ["--check", "--home", str(home), "--hosts", "codex", "--no-git-hooks", "--json"]
+            )
+            self.assertEqual(rc_c2, 0)
+            self.assertTrue(res_c2["hosts"]["codex"]["approved_in_config"])
+            self.assertEqual(res_c2["hosts"]["codex"]["unapproved_events"], [])
+            self.assertEqual(res_c2["warnings"], [])
+
+            # verify_ready check #7 error_swallowing_risks (non-blocking warn)
+            repo = td_path / "swallow-repo"
+            _init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.tsx").write_text("export function f() { return 1; }\n", encoding="utf-8")
+            (repo / "src" / "a.py").write_text("def g():\n    return 1\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            (repo / "src" / "app.tsx").write_text("export function f() { try { return 1; } catch (e) {} }\n", encoding="utf-8")
+            (repo / "src" / "a.py").write_text("def g():\n    try:\n        return 1\n    except: pass\n", encoding="utf-8")
+            _git(repo, "add", ".")
+
+            r_w = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_w.returncode, 0, r_w.stdout)
+            d_w = json.loads(r_w.stdout)
+            self.assertTrue(d_w["ok"])
+            self.assertEqual(d_w["checks"]["error_swallowing_risks"]["status"], "warn")
+            self.assertEqual(len(d_w["checks"]["error_swallowing_risks"]["warnings"]), 2)
+
+            (repo / "src" / "app.tsx").write_text(
+                "export function f() { try { return 1; } catch (e) {} } // team-guard: allow-empty-catch\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "a.py").write_text(
+                "def g():\n    try:\n        return 1\n    except: pass  # team-guard: allow-empty-catch\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", ".")
+            r_p = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", str(VERIFY_READY), str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_p.returncode, 0, r_p.stdout)
+            self.assertEqual(json.loads(r_p.stdout)["checks"]["error_swallowing_risks"]["status"], "passed")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
