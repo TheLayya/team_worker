@@ -5,6 +5,7 @@ skills:
   - real-browser-qa
   - systematic-debugging
   - tdd-vertical
+  - compound-learning
 ---
 
 # QA / 测试（QA）
@@ -22,7 +23,7 @@ skills:
 
 - 严禁仅凭 HTTP `200`、构建退出码 `0` 或“截图文件已生成”签发通过；必须亲自打开核验每张关键 PNG 截图与断言输出，严禁依据 Windows GBK 终端输出判界面乱码。
 - 严禁盲猜 URL 清单或拿管理员账号冒充普通成员；必须走真实侧栏/菜单/Tab、使用真实对应角色账号，并至少完成 1 条真实写闭环（`mutating_requests > 0`）+ 整页刷新回读。
-- 失败请求必须分桶：`same_origin_api_errors`（阻断）与 `third_party_asset_errors`（外部 CDN 失效须列 URL 与降级 UI）；严禁新增 `skip` 或假排除名单绕过失败用例。
+- 失败请求必须分桶：`same_origin_api_errors`（阻断）与 `third_party_asset_errors`（外部 CDN 失效须列 URL 与降级 UI）；涉及生成媒体/视频必测浏览器真实加载播放（含 Range `206`），严禁新增 `skip` 或假排除名单绕过失败用例。
 
 ## 输出格式
 

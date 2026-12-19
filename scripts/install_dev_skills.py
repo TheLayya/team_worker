@@ -26,6 +26,8 @@ MANIFEST_NAME = ".team-worker-skills.json"
 
 SKILL_NAMES: tuple[str, ...] = (
     "spec-before-code",
+    "greenfield-bootstrap",
+    "async-integration-craft",
     "tdd-vertical",
     "systematic-debugging",
     "frontend-ui-craft",
@@ -33,19 +35,20 @@ SKILL_NAMES: tuple[str, ...] = (
     "bug-hunting-review",
     "safe-migration-cleanup",
     "production-shipping",
+    "compound-learning",
 )
 
 ROLE_PRESETS: dict[str, tuple[str, ...]] = {
     "all": SKILL_NAMES,
-    "lead": ("spec-before-code",),
-    "architect": ("spec-before-code", "systematic-debugging", "safe-migration-cleanup"),
-    "frontend": ("frontend-ui-craft", "real-browser-qa", "spec-before-code", "tdd-vertical", "systematic-debugging"),
-    "backend": ("spec-before-code", "tdd-vertical", "systematic-debugging", "safe-migration-cleanup"),
+    "lead": ("spec-before-code", "greenfield-bootstrap", "compound-learning"),
+    "architect": ("spec-before-code", "greenfield-bootstrap", "async-integration-craft", "systematic-debugging", "safe-migration-cleanup", "compound-learning"),
+    "frontend": ("frontend-ui-craft", "real-browser-qa", "spec-before-code", "tdd-vertical", "systematic-debugging", "compound-learning"),
+    "backend": ("spec-before-code", "async-integration-craft", "tdd-vertical", "systematic-debugging", "safe-migration-cleanup", "compound-learning"),
     "reviewer": ("bug-hunting-review", "systematic-debugging"),
-    "qa": ("real-browser-qa", "systematic-debugging", "tdd-vertical"),
-    "ux": ("frontend-ui-craft", "spec-before-code"),
-    "devops": ("production-shipping", "safe-migration-cleanup", "systematic-debugging"),
-    "infra": ("production-shipping", "systematic-debugging", "safe-migration-cleanup"),
+    "qa": ("real-browser-qa", "systematic-debugging", "tdd-vertical", "compound-learning"),
+    "ux": ("frontend-ui-craft", "spec-before-code", "greenfield-bootstrap"),
+    "devops": ("production-shipping", "async-integration-craft", "safe-migration-cleanup", "systematic-debugging", "compound-learning"),
+    "infra": ("production-shipping", "async-integration-craft", "systematic-debugging", "safe-migration-cleanup"),
 }
 
 BROKEN_DIRECTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

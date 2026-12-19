@@ -8,7 +8,7 @@
 
 ![Hosts](https://img.shields.io/badge/Hosts-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Cursor-2f6feb?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B%20%C2%B7%20Zero%20Deps-3776ab?style=flat-square)
-![Tests](https://img.shields.io/badge/Tests-150%20Passing-1f883d?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-154%20Passing-1f883d?style=flat-square)
 ![Skills License](https://img.shields.io/badge/Skills%20License-MIT-6e7781?style=flat-square)
 
 [为什么用它](#为什么用-team-worker) · [30 秒上手](#30-秒上手) · [装完怎么用](#装完之后怎么用3-句真实对话) · [核心能力](#核心能力一览)
@@ -21,7 +21,7 @@
 
 | 裸用 AI / 重框架的痛点 | 装上 Team Worker 之后 |
 | --- | --- |
-| **假装做完了**：保存表单悄悄丢掉隐藏配置字段、接口 404/502 还弹绿成功、偷加 `@pytest.mark.skip` 凑绿灯、Windows 下把中文写成乱码 | **8 项实战工程 Skill + 真实提交前钩子**：红绿测试、真实浏览器多视口验证、乱码与偷跳过在提交前直接拦死 |
+| **假装做完了**：保存表单悄悄丢掉隐藏配置字段、接口 404/502 还弹绿成功、偷加 `@pytest.mark.skip` 凑绿灯、Windows 下把中文写成乱码 | **11 项实战工程 Skill + 真实提交前钩子**：红绿测试、真实浏览器多视口验证、乱码与偷跳过在提交前直接拦死 |
 | **要么太重，要么放飞**：重框架改 1 行文案都要写文档拉团队；裸聊 2 行顺手把鉴权校验删了也没人审 | **按「规模 × 风险」自动分流**：小改直接办不折腾；涉及鉴权、资金、迁库、级联删除、线上写入或共享契约，哪怕 2 行也强制升档评审；中途发现隐雷立刻停手升档 |
 | **装完一堆残渣**：依赖难装、多助手目录冲突、卸载误删自己写的 Skill / Hook / 子代理 | **零依赖、跨 4 大助手、清单安全卸载**：纯 Python 3.11+ 标准库，自动识别并去重符号链接/目录联接，卸载绝不碰你的原有配置 |
 
@@ -56,7 +56,7 @@
 
 只需 **Python 3.11+**（纯标准库，零第三方依赖），支持 Windows / macOS / Linux。
 
-### 推荐默认安装（一次装齐 8 项工程 Skill + 提交前守卫）
+### 推荐默认安装（一次装齐 11 项工程 Skill + 提交前守卫）
 
 ```sh
 git clone https://github.com/TheLayya/team_worker.git
@@ -79,7 +79,7 @@ python scripts/install_hooks.py --apply
 python scripts/init_team.py --apply
 ```
 
-按需生成 Claude Code（`.claude/agents/*.md`）、Codex CLI（`.codex/agents/*.toml`）与通用宿主（`.agents/agents/*.md`）的多岗位子代理（默认 `core` 6 岗，加 `--preset full` 为 8 岗）。运行 `init_team.py --apply` 已包含全部 8 项工程 Skill 安装，**无需再单独运行 `install_dev_skills.py`**。
+按需生成 Claude Code（`.claude/agents/*.md`）、Codex CLI（`.codex/agents/*.toml`）与通用宿主（`.agents/agents/*.md`）的多岗位子代理（默认 `core` 6 岗，加 `--preset full` 为 8 岗）。运行 `init_team.py --apply` 已包含全部 11 项工程 Skill 安装，**无需再单独运行 `install_dev_skills.py`**。
 
 ### 安装前你需要知道的 4 件事
 
@@ -106,7 +106,7 @@ python scripts/init_team.py --apply
 
 ## 核心能力一览
 
-### 8 项模块化工程 Skill
+### 11 项模块化工程 Skill
 
 全部位于 [`skills/`](skills/)，零依赖纯 Markdown、无宿主锁定，可整套安装也可单独拿来用：
 
@@ -120,6 +120,9 @@ python scripts/init_team.py --apply
 | [`bug-hunting-review`](skills/bug-hunting-review/SKILL.md) | 只看本次改动与需求，从正确性、错误处理、简洁度、安全、测试质量 5 个维度独立找真 bug，专抓列表汇总与详情页统计不一致、级联删除遗漏与静默吞错 |
 | [`safe-migration-cleanup`](skills/safe-migration-cleanup/SKILL.md) | 删旧代码前搜全前后端与脚本引用、切通新方案就拆旧码、支持反复执行的 dry-run/apply 迁移与停写核账及回滚演练 |
 | [`production-shipping`](skills/production-shipping/SKILL.md) | 上线前预检 TLS SAN、对象存储主/分站 CORS OPTIONS、回滚镜像与静态缓存，部署后跑真实公网请求冒烟 |
+| [`greenfield-bootstrap`](skills/greenfield-bootstrap/SKILL.md) | 0→1 新项目开局指南：10 分钟钉住产品脊柱、共享契约单源、先跑通步行骨架与第一天工程底座 |
+| [`async-integration-craft`](skills/async-integration-craft/SKILL.md) | 现代异步与外部集成规范：对象存储直传与回源 Range 播放、确定性 4xx 与 504 区分、异步状态机对账、支付幂等与切流角色映射 |
+| [`compound-learning`](skills/compound-learning/SKILL.md) | 复利沉淀与记忆瘦身：将非平凡根因与排雷笔记沉淀到目标仓 `docs/solutions/` 和 `AGENTS.md`，避免个人记忆膨胀 |
 
 ### 多岗位团队角色（[`agents/`](agents/README.md)）
 
@@ -131,7 +134,9 @@ python scripts/init_team.py --apply
 
 - **编码与中文乱码硬防线**：拦截 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档；对源码**与测试文件**一视同仁查 BOM、JSON 语法及基于 `gb18030 -> utf-8` 往返算法的短 UI 中文乱码（简/繁/日文零误报，直接提示疑似原词；夹具可标 `team-guard: allow-mojibake`）。
 - **防 AI 偷懒凑绿灯与链式 Git 钩子**：拦 `git commit --no-verify` / `-n`、裸 `--force`、主干强推、脏工作区破坏性 `reset`/`clean`、未标注 `team-guard: allow-skip` 的新增测试跳过 / `@ts-nocheck`，以及测试 Diff 偷加 `EXCLUSIONS` / `IGNORE_FILES` 假排除名单（可标 `team-guard: allow-exclusion`）；挂载全局 Git `pre-commit`/`pre-push` 链式钩子，自动接力你仓库原有的 `.git/hooks/*`。
+- **开局自动感知技术栈与排雷笔记**：会话启动自动探测多语言技术栈（`[PROJECT-STACK]`）并索引目标仓 `docs/solutions/`（`[PROJECT-SOLUTIONS]`），避免踩重复的坑。
 - **审批态检测与隐私安全统计**：`install_hooks.py --check` 检查 Codex 本地 `/hooks` 是否已授权生效（未授权会如实提示，不假报已保护）；`python hooks/team_guard.py --stats` 查看本地命中统计与诊断（默认不记录路径、命令或提示词正文）。
+- **便携黄金评测集**：内置 [`evals/golden_cases.json`](evals/golden_cases.json) 与 [`scripts/eval_skills.py`](scripts/eval_skills.py)（支持 `--list` / `--validate` / `--prompt` / `--score`），用于验证 Skill 路由与岗位模板回归。
 
 ---
 
@@ -163,8 +168,9 @@ python hooks/team_guard.py --stats --reset
 TEAM_GUARD=off <你的命令>              # 单次旁路 Hook 拦截
 TEAM_GUARD_AUTOFIX=off <你的命令>      # 关闭 PostToolUse 自动格式化
 
-# 本仓本地自检（verify_ready 纯标准库；全量测试需安装 pytest）
+# 本仓本地自检（verify_ready / eval_skills 纯标准库；全量测试需安装 pytest）
 python -X utf8 -B scripts/verify_ready.py . --json
+python -X utf8 -B scripts/eval_skills.py --validate --json
 python -X utf8 -B -m pytest -p no:cacheprovider tests -q
 ```
 
@@ -188,14 +194,16 @@ python -X utf8 -B -m pytest -p no:cacheprovider tests -q
 
 ```text
 SKILL.md                        总入口规程（规模 × 风险分流与端到端交付）
-skills/                         8 项零依赖模块化工程 Skill 与 UPSTREAM.md
+skills/                         11 项零依赖模块化工程 Skill 与 UPSTREAM.md
 agents/                         8 个跨宿主多岗位子代理模板与 README.md
+evals/                          黄金评测用例集（golden_cases.json）
 hooks/team_guard.py             team-guard 工程红线 Hook 主引擎
-scripts/install_dev_skills.py   跨平台 8 项 Skill 安装 / 角色预设 / 核验 / 卸载
+scripts/install_dev_skills.py   跨平台 11 项 Skill 安装 / 角色预设 / 核验 / 卸载
 scripts/install_hooks.py        跨平台 Hook 与全局 Git 链式钩子安装器
-scripts/init_team.py            一键初始化 8 项技能与多岗位子代理
+scripts/init_team.py            一键初始化 11 项技能与多岗位子代理
+scripts/eval_skills.py          黄金评测校验与盲测打分工具（--list/--validate/--prompt/--score）
 scripts/verify_ready.py         8 项提交前机械检查（纯标准库，支持 --json）
-tests/                          150 项隔离单元与集成测试（绝不触碰真实宿主配置）
+tests/                          154 项隔离单元与集成测试（绝不触碰真实宿主配置）
 ```
 
 </details>
@@ -218,7 +226,7 @@ tests/                          150 项隔离单元与集成测试（绝不触�
 
 ## 致谢与许可
 
-8 个工程 Skill 基于 MIT 开源协议，上游开源实践与许可证出处见 [`skills/UPSTREAM.md`](skills/UPSTREAM.md)：
+11 个工程 Skill 基于 MIT 开源协议，上游开源实践与许可证出处见 [`skills/UPSTREAM.md`](skills/UPSTREAM.md)：
 
 - [`BMAD-METHOD`](https://github.com/bmad-code-org/BMAD-METHOD) · [`superpowers`](https://github.com/obra/superpowers) · [`gstack`](https://github.com/garrytan/gstack) · [`agent-skills`](https://github.com/addyosmani/agent-skills) · [`mattpocock/skills`](https://github.com/mattpocock/skills) · [`impeccable`](https://github.com/pbakaus/impeccable)
 

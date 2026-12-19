@@ -54,7 +54,7 @@ class InstallDevSkillsTests(unittest.TestCase):
             r"(administrator|bot-[4-9]|devops-sre|项目构建skill|[cf]:\\|appdata/local/temp|\borca\b)",
             re.I,
         )
-        self.assertEqual(len(MOD.SKILL_NAMES), 8)
+        self.assertEqual(len(MOD.SKILL_NAMES), 11)
         for name in MOD.SKILL_NAMES:
             sf = SKILLS_DIR / name / "SKILL.md"
             errs = MOD._validate_skill_file(sf, name)
@@ -165,7 +165,12 @@ class InstallDevSkillsTests(unittest.TestCase):
 
     def test_role_presets_and_default_source_prefers_host_dev_skills(self) -> None:
         self.assertIn("spec-before-code", MOD.ROLE_PRESETS["frontend"])
+        self.assertIn("compound-learning", MOD.ROLE_PRESETS["frontend"])
         self.assertIn("systematic-debugging", MOD.ROLE_PRESETS["reviewer"])
+        self.assertIn("greenfield-bootstrap", MOD.ROLE_PRESETS["architect"])
+        self.assertIn("async-integration-craft", MOD.ROLE_PRESETS["backend"])
+        self.assertIn("async-integration-craft", MOD.ROLE_PRESETS["devops"])
+        self.assertIn("compound-learning", MOD.ROLE_PRESETS["qa"])
         with tempfile.TemporaryDirectory() as tmp:
             parent = pathlib.Path(tmp) / "dot-agents"
             guard = parent / "team-guard"

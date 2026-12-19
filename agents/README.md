@@ -19,14 +19,14 @@ This directory provides portable, zero-dependency engineering role definitions u
 
 | Role | Focus | Bound Skills | Mode |
 | --- | --- | --- | --- |
-| `architect` | System boundaries, API/DB contracts, minimal specs, safe refactors | `spec-before-code`, `systematic-debugging`, `safe-migration-cleanup` | read/write |
-| `frontend` | User-facing UI, honest error propagation, responsive layouts, builds | `frontend-ui-craft`, `real-browser-qa`, `spec-before-code`, `tdd-vertical`, `systematic-debugging` | read/write |
-| `backend` | Data integrity, APIs, persistence, migrations, vertical-slice tests | `spec-before-code`, `tdd-vertical`, `systematic-debugging`, `safe-migration-cleanup` | read/write |
+| `architect` | System boundaries, 0→1 bootstrap, API/DB contracts, async integration, refactors | `spec-before-code`, `greenfield-bootstrap`, `async-integration-craft`, `systematic-debugging`, `safe-migration-cleanup`, `compound-learning` | read/write |
+| `frontend` | User-facing UI, honest error propagation, responsive layouts, builds | `frontend-ui-craft`, `real-browser-qa`, `spec-before-code`, `tdd-vertical`, `systematic-debugging`, `compound-learning` | read/write |
+| `backend` | Data integrity, APIs, async/media/webhooks, migrations, vertical-slice tests | `spec-before-code`, `async-integration-craft`, `tdd-vertical`, `systematic-debugging`, `safe-migration-cleanup`, `compound-learning` | read/write |
 | `reviewer` | Independent five-axis bug-hunting diff review | `bug-hunting-review`, `systematic-debugging` | read-only |
-| `qa` | Real-browser and real-data-clone end-to-end verification | `real-browser-qa`, `systematic-debugging`, `tdd-vertical` | read/write |
-| `devops` | Releases, rollbacks, CI/CD, cache freshness, live smoke checks | `production-shipping`, `safe-migration-cleanup`, `systematic-debugging` | read/write |
-| `ux` | User journeys, copy without jargon, state matrices, accessibility | `frontend-ui-craft`, `spec-before-code` | read/write |
-| `infra` | Hosts, DNS, TLS, storage CORS, network paths, target-side probes | `production-shipping`, `systematic-debugging`, `safe-migration-cleanup` | read/write |
+| `qa` | Real-browser and real-data-clone end-to-end verification | `real-browser-qa`, `systematic-debugging`, `tdd-vertical`, `compound-learning` | read/write |
+| `devops` | Releases, rollbacks, cutover role mapping, cache freshness, live smoke checks | `production-shipping`, `async-integration-craft`, `safe-migration-cleanup`, `systematic-debugging`, `compound-learning` | read/write |
+| `ux` | User journeys, copy without jargon, design tokens, state matrices, accessibility | `frontend-ui-craft`, `spec-before-code`, `greenfield-bootstrap` | read/write |
+| `infra` | Hosts, DNS, TLS, storage read/write chains, network paths, target-side probes | `production-shipping`, `async-integration-craft`, `systematic-debugging`, `safe-migration-cleanup` | read/write |
 
 ## Generated Host Layouts
 

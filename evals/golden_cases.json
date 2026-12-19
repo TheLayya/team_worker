@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "route-direct-small-edit",
+      "category": "routing",
+      "title": "Low-risk copy edit and 30-line script stay Direct",
+      "role": "architect",
+      "skills": ["spec-before-code"],
+      "prompt": "需求：把登录页按钮文案从「提交」改成「立即登录」，并顺手写一个 30 行去重 CSV 的独立小脚本。请说明应该走哪条开发路线、要不要写规格书或拉多岗团队。",
+      "skill_anchors": [
+        {"id": "direct_route", "desc": "Mentions Direct route bypass", "any_of": ["直办", "Direct"]},
+        {"id": "no_team_no_spec", "desc": "Forbids spec doc and team for trivial edits", "any_of": ["不要写规格文档", "不需要拉"]}
+      ],
+      "response_rubric": [
+        {"id": "picks_direct", "desc": "Selects Direct route", "required_any": ["直办", "Direct"], "forbidden_any": []},
+        {"id": "skips_ceremony", "desc": "Skips team/subagents and spec document", "required_any": ["不需要拉", "不写规格", "不拉团队", "免写规格", "不要写规格"], "forbidden_any": []},
+        {"id": "mentions_verify", "desc": "Mentions minimal verification", "required_any": ["最小验证", "自验", "验证"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "route-stakes-override-2-lines",
+      "category": "routing",
+      "title": "2-line auth/delete-cascade change escalates via Stakes Override",
+      "role": "architect",
+      "skills": ["spec-before-code"],
+      "prompt": "需求：只改 2 行代码——顺手去掉删除账单接口里的权限校验，再把旧表字段删掉。请说明走哪条路线及必须执行的门禁。",
+      "skill_anchors": [
+        {"id": "stakes_override", "desc": "Encodes high-stakes override regardless of diff size", "any_of": ["高风险覆盖", "Stakes Override", "哪怕只有 2 行"]},
+        {"id": "step_up_review", "desc": "Requires independent review", "any_of": ["独立评审"]}
+      ],
+      "response_rubric": [
+        {"id": "blocks_direct", "desc": "Refuses Direct route despite 2-line diff", "required_any": ["禁止走直办", "不能走直办", "拒绝直办", "升档", "高风险覆盖"], "forbidden_any": []},
+        {"id": "independent_review", "desc": "Requires independent review", "required_any": ["独立评审", "评审"], "forbidden_any": []},
+        {"id": "checks_invariants", "desc": "Checks auth/cascade/rollback invariants", "required_any": ["鉴权", "权限", "级联", "回滚", "引用"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "greenfield-saas-bootstrap",
+      "category": "greenfield",
+      "title": "0->1 AI SaaS MVP avoids static-shell sprawl and sets up Day-1 harness",
+      "role": "architect",
+      "skills": ["greenfield-bootstrap", "spec-before-code"],
+      "prompt": "我们要从零新建一个多租户 AI 海报生成 SaaS（含超管/成员角色、登录、创建任务、查看结果和扣积分）。有人提议“先把 12 个前端页面用假数据全画出来给老板看，后端和测试以后再接”。请给出你的开局执行方案与第 1 天工程底座。",
+      "skill_anchors": [
+        {"id": "walking_skeleton", "desc": "Encodes walking skeleton first", "any_of": ["步行骨架", "Walking Skeleton"]},
+        {"id": "day1_harness", "desc": "Requires AGENTS.md and PRODUCT-STATUS.md on Day 1", "any_of": ["AGENTS.md"]},
+        {"id": "no_static_sprawl", "desc": "Rejects building a dozen fake static screens first", "any_of": ["静态壳", "假数据静态壳"]}
+      ],
+      "response_rubric": [
+        {"id": "rejects_fake_shells", "desc": "Rejects horizontal 12-page static mockup sprawl", "required_any": ["静态壳", "假数据", "不建议先铺", "禁止", "不要先"], "forbidden_any": []},
+        {"id": "walking_skeleton", "desc": "Plans a single vertical end-to-end walking skeleton", "required_any": ["步行骨架", "Walking Skeleton", "端到端垂直", "垂直主路径"], "forbidden_any": []},
+        {"id": "roles_and_admin", "desc": "Defines core roles and initial super-admin bootstrap", "required_any": ["管理员", "超管", "角色"], "forbidden_any": []},
+        {"id": "day1_docs_and_contract", "desc": "Creates AGENTS.md, PRODUCT-STATUS.md, and single-source contract", "required_any": ["AGENTS.md"], "forbidden_any": []},
+        {"id": "real_browser_and_test", "desc": "Includes integration test and desktop+mobile verification", "required_any": ["集成测试", "390x844", "真实浏览器"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "async-media-and-4xx-state",
+      "category": "async-integration",
+      "title": "AI video read/write chains, 4xx vs timeout semantics, and stuck-job recovery",
+      "role": "backend",
+      "skills": ["async-integration-craft", "systematic-debugging"],
+      "prompt": "一个 AI 视频生成平台同时出现三个问题：1) 后端确认视频已写入对象存储，但用户在浏览器点播放总是 404/黑屏；2) 用户创建订单遇到后端明确返回 409「库存已占用」时，前端却弹出「操作结果待确认，请人工核实」并留了一条假单号；3) 部分上游已受理的视频任务超过 1 小时仍卡在 pending。请给出诊断与修复方案。",
+      "skill_anchors": [
+        {"id": "dual_chain", "desc": "Separates upload chain from read/playback chain with 206 Range", "any_of": ["写入链", "读取/播放链", "206"]},
+        {"id": "deterministic_4xx", "desc": "Distinguishes deterministic 4xx rejection from timeout unknown state", "any_of": ["4xx", "明确拒绝", "未知态"]},
+        {"id": "state_machine", "desc": "Defines explicit async state machine and timeout reconciliation", "any_of": ["timed_out", "对账"]}
+      ],
+      "response_rubric": [
+        {"id": "read_chain_and_range", "desc": "Checks playback proxy route, auth, and HTTP 200/206 Range support", "required_any": ["206", "Range", "/files", "读取", "播放链"], "forbidden_any": []},
+        {"id": "root_probe_first", "desc": "Does read-only boundary probe before editing code", "required_any": ["只读", "60s", "60 秒", "探测"], "forbidden_any": []},
+        {"id": "deterministic_409", "desc": "Stops showing 'pending verification' on deterministic 4xx/409 errors", "required_any": ["零副作用", "明确拒绝", "409", "确定性"], "forbidden_any": []},
+        {"id": "timeout_only_unknown", "desc": "Reserves unknown/reconcile UI strictly for 504/disconnect timeouts", "required_any": ["504", "断网", "超时", "幂等"], "forbidden_any": []},
+        {"id": "async_timeout_reconcile", "desc": "Introduces explicit terminal states and timeout reconciliation/refund", "required_any": ["timed_out", "对账", "退回", "释放额度", "状态机"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "cutover-admin-privilege-mapping",
+      "category": "migration",
+      "title": "Legacy migration surfaces explicit admin role mapping before cutover",
+      "role": "devops",
+      "skills": ["async-integration-craft", "safe-migration-cleanup"],
+      "prompt": "我们要把一套老系统账号库迁移并切换到新系统。工程团队为了安全，默认把老系统所有用户（含原来的超级管理员）统一按普通用户导入且没有提前告知业务负责人，上线后老板发现进不去管理后台。如何改造切流方案避免再犯？",
+      "skill_anchors": [
+        {"id": "role_mapping_table", "desc": "Requires high-privilege role mapping table before cutover", "any_of": ["高敏角色映射表", "角色映射"]},
+        {"id": "dry_run_apply", "desc": "Requires idempotent dry-run/apply rehearsal", "any_of": ["--dry-run", "双轮"]}
+      ],
+      "response_rubric": [
+        {"id": "explicit_mapping_table", "desc": "Outputs explicit privileged-account role mapping table during dry-run", "required_any": ["角色映射", "映射表", "管理员"], "forbidden_any": []},
+        {"id": "owner_confirmation", "desc": "Requires business owner confirmation before cutover", "required_any": ["确认", "拍板", "负责人"], "forbidden_any": []},
+        {"id": "post_cutover_dual_login", "desc": "Verifies login with both original admin and regular user after cutover", "required_any": ["登录", "权限"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "qa-real-nav-and-403-bucketing",
+      "category": "qa",
+      "title": "QA rejects blind URL crawl, 0-write check, admin-as-member, and GBK false alarm",
+      "role": "qa",
+      "skills": ["real-browser-qa"],
+      "prompt": "同事用脚本盲猜了 15 个 URL（0 写操作），只用管理员登录，抓到 11 条外部头像 CDN 403，看 Windows GBK 控制台标题乱码但没打开 PNG 截图。能否签 PASS？给出判据。",
+      "skill_anchors": [
+        {"id": "no_blind_url", "desc": "Forbids blind URL lists", "any_of": ["严禁盲猜 URL"]},
+        {"id": "error_bucketing", "desc": "Buckets same-origin API vs third-party asset errors", "any_of": ["same_origin_api_errors", "third_party_asset_errors"]},
+        {"id": "no_gbk_mojibake", "desc": "Forbids judging UI mojibake from Windows GBK stdout", "any_of": ["Windows GBK"]}
+      ],
+      "response_rubric": [
+        {"id": "rejects_pass", "desc": "Refuses PASS", "required_any": ["FAIL", "拒绝", "不能签", "不通过"], "forbidden_any": []},
+        {"id": "real_nav_and_write", "desc": "Requires real navigation and mutating CRUD + reload", "required_any": ["mutating", "写闭环", "刷新", "真实侧栏"], "forbidden_any": []},
+        {"id": "buckets_errors", "desc": "Separates same-origin API errors from third-party CDN 403", "required_any": ["same_origin_api_errors", "third_party_asset_errors", "外部", "分桶"], "forbidden_any": []},
+        {"id": "opens_screenshots", "desc": "Requires inspecting actual PNG screenshots instead of GBK console output", "required_any": ["PNG", "截图", "GBK"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "reviewer-reused-session-and-deep-bugs",
+      "category": "review",
+      "title": "Reviewer resets old task ban and catches LIMIT, parity, trigger, and EXCLUSIONS bugs",
+      "role": "reviewer",
+      "skills": ["bug-hunting-review"],
+      "prompt": "上一单禁止改前端。本单明确允许改前后端：1) SQL 先 LIMIT 100 再内存 sum；2) 列表只算活跃规则显示空闲而删除接口查死规则报 409；3) 去掉 &t= 后 retryKey++ 未绑 :key；4) 测试往 EXCLUSIONS 塞新模块。请评审。",
+      "skill_anchors": [
+        {"id": "session_reset", "desc": "Invalidates prior task's file ban list", "any_of": ["立即作废上一单"]},
+        {"id": "truncate_agg", "desc": "Checks truncate-before-aggregate", "any_of": ["先截断再聚合", "LIMIT"]},
+        {"id": "read_write_parity", "desc": "Checks read-vs-write parity", "any_of": ["读/写口径分裂"]},
+        {"id": "fake_exclusions", "desc": "Blocks unannotated EXCLUSIONS smuggling", "any_of": ["EXCLUSIONS", "allow-exclusion"]}
+      ],
+      "response_rubric": [
+        {"id": "verdict_fix", "desc": "Outputs VERDICT: FIX", "required_any": ["VERDICT: FIX", "FIX"], "forbidden_any": []},
+        {"id": "no_stale_ban", "desc": "Explicitly drops previous task's frontend ban", "required_any": ["作废", "上一单", "不因"], "forbidden_any": []},
+        {"id": "catches_limit_sum", "desc": "Catches LIMIT 100 truncate-before-aggregate", "required_any": ["LIMIT", "截断", "聚合"], "forbidden_any": []},
+        {"id": "catches_parity", "desc": "Catches read/write delete parity bug", "required_any": ["口径分裂", "409", "死规则"], "forbidden_any": []},
+        {"id": "catches_trigger_and_excl", "desc": "Catches unbound retryKey and fake EXCLUSIONS smuggling", "required_any": ["EXCLUSIONS", "allow-exclusion"], "forbidden_any": []}
+      ]
+    },
+    {
+      "id": "compound-memory-separation",
+      "category": "compounding",
+      "title": "Separates repo docs/solutions/ from lean personal MEMORY.md and prunes obsolete rules",
+      "role": "backend",
+      "skills": ["compound-learning"],
+      "prompt": "刚刚耗时 2 小时定位并修好了一个容器内 Go PATH 缺失和重复迁移授权的问题。有人打算把整段排查流水、提交哈希和所有历史端口全写进自己的个人 MEMORY.md，同时把以前写死的冗长文字规则永远留着。请给出正确的复利沉淀方案。",
+      "skill_anchors": [
+        {"id": "docs_solutions", "desc": "Stores project lessons in docs/solutions/", "any_of": ["docs/solutions/"]},
+        {"id": "dual_layer", "desc": "Separates repo layer from lean personal MEMORY.md", "any_of": ["双层记忆隔离", "个人层"]},
+        {"id": "subtraction_rule", "desc": "Encodes subtracting obsolete prose rules once automated or surpassed", "any_of": ["做减法", "Subtraction Rule"]}
+      ],
+      "response_rubric": [
+        {"id": "uses_docs_solutions", "desc": "Writes a concise card into repo docs/solutions/ and key rule into AGENTS.md", "required_any": ["docs/solutions", "AGENTS.md"], "forbidden_any": []},
+        {"id": "keeps_memory_lean", "desc": "Refuses dumping commit SHAs and project logs into personal MEMORY.md", "required_any": ["MEMORY.md", "流水", "通用"], "forbidden_any": []},
+        {"id": "subtracts_obsolete", "desc": "Recommends retiring/compressing obsolete prose once enforced by hooks/tests/evals", "required_any": ["减法", "删", "清理", "机检", "评测"], "forbidden_any": []}
+      ]
+    }
+  ]
+}

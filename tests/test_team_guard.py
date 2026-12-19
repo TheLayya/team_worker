@@ -1856,5 +1856,39 @@ class TeamGuardTests(unittest.TestCase):
             self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
             self.assertEqual(json.loads(r_ok.stdout)["checks"]["assertion_retention"]["status"], "passed")
 
+    def test_session_start_multi_stack_and_solutions_discovery(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("team_guard_ctx_test", GUARD)
+        guard_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(guard_mod)
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td) / "poly-repo"
+            _init_git_repo(repo)
+            (repo / "backend").mkdir()
+            (repo / "web").mkdir()
+            (repo / "docs" / "solutions").mkdir(parents=True)
+            (repo / "backend" / "go.mod").write_text("module example.com/demo\n", encoding="utf-8")
+            (repo / "web" / "package.json").write_text('{"name":"demo-web"}\n', encoding="utf-8")
+            (repo / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            (repo / "AGENTS.md").write_text("# Agents\nrun native tests\n", encoding="utf-8")
+            (repo / "docs" / "solutions" / "2026-12-19-range-fix.md").write_text(
+                "# Media Range 206 Proxy Fix\n\n- symptom: black screen\n",
+                encoding="utf-8",
+            )
+            ctx = guard_mod._load_project_context(str(repo))
+            self.assertIn("[PROJECT-STACK]", ctx)
+            self.assertIn("go", ctx)
+            self.assertIn("node-js-ts", ctx)
+            self.assertIn("docker", ctx)
+            self.assertIn("[PROJECT-SOLUTIONS]", ctx)
+            self.assertIn("2026-12-19-range-fix.md: Media Range 206 Proxy Fix", ctx)
+            self.assertIn("[PROJECT-AGENTS]", ctx)
+
+            # Empty repo without stacks or solutions must return empty without error
+            empty = pathlib.Path(td) / "empty-repo"
+            _init_git_repo(empty)
+            self.assertEqual(guard_mod._load_project_context(str(empty)), "")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

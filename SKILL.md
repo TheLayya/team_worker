@@ -17,7 +17,7 @@ description: '面向 AI 编码团队的开源工程技能套件，聚焦真实�
 - **中途升档（Step-Up Mid-Task）**：直办途中一旦发现隐藏耦合、未明契约或多模块牵连，立即停手明说，升档到单人聚焦或多岗团队，不硬糊弄。
 - `init_team.py` 仅在需要「多岗团队」时再初始化，小改无需拉团队。
 
-# 开发优先：8 项模块化工程 Skill 主入口
+# 开发优先：11 项模块化工程 Skill 主入口
 
 本套件聚焦**真实软件开发与可验证交付**。接到任务后，按场景优先激活 [`skills/`](skills/) 下对应的零依赖工程 Skill（上游开源致谢与 MIT/Apache-2.0 许可证见 [`skills/UPSTREAM.md`](skills/UPSTREAM.md)）：
 
@@ -31,11 +31,14 @@ description: '面向 AI 编码团队的开源工程技能套件，聚焦真实�
 | [`bug-hunting-review`](skills/bug-hunting-review/SKILL.md) | 五轴猎 bug 独立 Diff 评审（严格按当前单范围、不沿用旧单禁改清单） | code review、合入前把关、异构模型复核 | `reviewer` |
 | [`safe-migration-cleanup`](skills/safe-migration-cleanup/SKILL.md) | 全仓静态引用闭包（禁假排除名单）、建新必拆旧、幂等 dry-run/apply 迁移、对账与回滚演练 | migration、refactor、legacy cleanup、删除死代码、数据切流 | `architect`, `backend`, `devops`, `infra` |
 | [`production-shipping`](skills/production-shipping/SKILL.md) | 外部依赖预检（TLS SAN、对象存储 CORS OPTIONS、令牌权限、回滚镜像）与公网冒烟 | deploy、release、上线部署、热更新、配置切换 | `devops`, `infra` |
+| [`greenfield-bootstrap`](skills/greenfield-bootstrap/SKILL.md) | 0→1 新项目开局：产品脊柱、主流稳健技术栈、共享契约单源、步行骨架与第一天工程底座 | 新项目立项、从零搭骨架、新建全栈应用 | `lead`, `architect`, `ux` |
+| [`async-integration-craft`](skills/async-integration-craft/SKILL.md) | 对象存储直传与回源 Range 播放、确定性 4xx vs 504、异步状态机对账、支付幂等与切流角色映射 | 异步任务、媒体上传播放、第三方支付/API 集成、账号切流 | `architect`, `backend`, `frontend`, `devops`, `infra` |
+| [`compound-learning`](skills/compound-learning/SKILL.md) | 把非平凡根因与排雷经验沉淀至目标仓 `docs/solutions/` 与 `AGENTS.md`，定期为个人记忆做减法 | 任务复盘、经验沉淀、预防记忆膨胀 | `lead`, `architect`, `frontend`, `backend`, `qa`, `ux`, `devops`, `infra` |
 
 跨平台一键安装（自动识别 `~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`，对符号链接/目录联接去重，卸载只删受管清单）：
 
 ```sh
-python scripts/install_dev_skills.py --apply                 # 安装全部 8 项
+python scripts/install_dev_skills.py --apply                 # 安装全部 11 项
 python scripts/install_dev_skills.py --apply --role backend  # all|lead|architect|frontend|backend|reviewer|qa|ux|devops|infra
 python scripts/install_dev_skills.py --check                 # 只读校验完整性与漂移
 python scripts/install_dev_skills.py --uninstall             # 仅卸下受管 Skill，保留自有 Skill
@@ -48,7 +51,7 @@ python scripts/install_dev_skills.py --uninstall             # 仅卸下受管 S
 [`agents/`](agents/) 提供 8 个零依赖通用岗位子代理模板与说明（[`agents/README.md`](agents/README.md)）：`core` 预设 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外含 `ux`、`infra` 共 8 岗。一条命令同时安装工程 Skill 并生成多宿主子代理（Claude Code：`.claude/agents/<role>.md`；Codex CLI：`.codex/agents/<role>.toml`，其中 `reviewer` 固定 `sandbox_mode = "read-only"` 且不硬编码模型名；通用宿主：`.agents/agents/<role>.md`；多 Bot 宿主按 `bot.json` 动态扫描缺失岗位，支持 `--sync-bots`、只读健康体检 `--doctor`（查宿主一致性、Codex `/hooks` 审批、死路径/样板 `SOUL.md`、膨胀 `MEMORY.md`、过期仪式与根目录杂物）及 `--sync-souls` 备份后写入角色专属 `SOUL.md`，不碰总控）：
 
 ```sh
-python scripts/init_team.py --apply                          # 全局安装 8 项技能 + core 6 岗子代理
+python scripts/init_team.py --apply                          # 全局安装 11 项技能 + core 6 岗子代理
 python scripts/init_team.py --apply --preset full            # 全部 8 岗（含 UX / Infra）
 python scripts/init_team.py --apply --scope project          # 仅装进当前仓库 .claude/.codex/.agents
 python scripts/init_team.py --check --preset full            # 只读校验技能、TOML 解析与漂移
@@ -102,7 +105,7 @@ python scripts/init_team.py --uninstall                      # 仅卸载受管�
 
 ## team-guard v4.0 工程红线 Hook（可选）
 
-`hooks/team_guard.py`、`scripts/install_hooks.py` 与 `scripts/verify_ready.py` 为 Claude Code、Codex、Antigravity 提供统一的 PreToolUse / PostToolUse 拦截与 SessionStart / SubagentStart 注入（主动提醒按任务激活上述 8 项工程 Skill）：
+`hooks/team_guard.py`、`scripts/install_hooks.py` 与 `scripts/verify_ready.py` 为 Claude Code、Codex、Antigravity 提供统一的 PreToolUse / PostToolUse 拦截与 SessionStart / SubagentStart 注入（开局自动探测多语言技术栈 `[PROJECT-STACK]`、索引目标仓 `docs/solutions/` `[PROJECT-SOLUTIONS]`，并主动提醒按任务激活上述 11 项工程 Skill）：
 
 - 拦 PowerShell `Set-Content` / `Out-File` / `Add-Content` 写代码或文档，统一 UTF-8 无 BOM 纯 LF；
 - 支持全局 Git `pre-commit` / `pre-push` 链式钩子（不覆盖已有项目钩子）与 Codex `/hooks` 审批诚实检测；
@@ -122,8 +125,9 @@ TEAM_GUARD=off <命令>                        # 临时旁路单次拦截
 
 按需查阅，均不是日常开工必经步骤：
 
-- `scripts/init_team.py`：跨平台一键初始化 8 项工程 Skill 与多岗位子代理（支持 `--preset core|full`、`--scope user|project`、`--check`、`--doctor`、`--uninstall`、`--sync-bots` 与 `--sync-souls`）。
-- `scripts/install_dev_skills.py`：跨平台安装/核验/卸载 8 项模块化工程 Skill（支持 `--role` 岗位预设与路径去重）。
+- `scripts/init_team.py`：跨平台一键初始化 11 项工程 Skill 与多岗位子代理（支持 `--preset core|full`、`--scope user|project`、`--check`、`--doctor`、`--uninstall`、`--sync-bots` 与 `--sync-souls`）。
+- `scripts/install_dev_skills.py`：跨平台安装/核验/卸载 11 项模块化工程 Skill（支持 `--role` 岗位预设与路径去重）。
+- `scripts/eval_skills.py` 与 `evals/golden_cases.json`：便携黄金评测集与盲测打分工具（支持 `--list`、`--validate`、`--prompt`、`--score` 与 `--json`）。
 - `scripts/verify_ready.py`：8 项提交前机械检查（纯标准库，支持 `--json`）。
 - `scripts/install_hooks.py`：跨平台安装/检查/卸载 `team-guard` v4.0 钩子与全局 Git 链式钩子。
 - `scripts/status.py`：查看技能仓库状态或只读定位用户项目线索。

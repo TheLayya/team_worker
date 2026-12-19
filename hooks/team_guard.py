@@ -79,7 +79,7 @@ UNIVERSAL_INJECTION = (
     "状态类产品大版本签收前须克隆真实数据至隔离容器，按 1280/1440 桌面与 390x844 移动端全按钮点穿增删改与到期/离线资源清理，断言零 4xx/5xx 与零控制台报错；"
     "核心功能交工前必跑真实用户端到端链路，多源或目标侧抓包确认前不甩锅外部防火墙；排查先用 <=60s 只读查询，优先复用本机缓存而非重装依赖；严禁绕过应用层直接裸写数据库加密或鉴权字段；\n"
     "5. 明显缺陷、已批准未接齐缺口与被替代的旧代码由团队自主清零（建新必拆旧），不推给客户排序；\n"
-    "6. 动手前按任务激活已装工程 Skill（规格 `spec-before-code`、红绿 `tdd-vertical`、排障 `systematic-debugging`、UI `frontend-ui-craft`、真机 `real-browser-qa`、评审 `bug-hunting-review`、拆迁/迁移 `safe-migration-cleanup`、上线 `production-shipping`）。"
+    "6. 动手前按任务激活已装工程 Skill（0→1 开局 `greenfield-bootstrap`、规格 `spec-before-code`、异步/集成 `async-integration-craft`、红绿 `tdd-vertical`、排障 `systematic-debugging`、UI `frontend-ui-craft`、真机 `real-browser-qa`、评审 `bug-hunting-review`、拆迁/迁移 `safe-migration-cleanup`、上线 `production-shipping`、复利沉淀 `compound-learning`）。"
 )
 
 ORCA_ENGINEER_INJECTION = (
@@ -1356,6 +1356,67 @@ def _read_capped(path: pathlib.Path, max_chars: int) -> str:
         return ""
 
 
+def _detect_project_stacks(root: pathlib.Path) -> str:
+    stacks: list[str] = []
+    scan_dirs = [root]
+    for sub in ("frontend", "web", "backend", "api", "server", "app"):
+        cand = root / sub
+        if cand.is_dir():
+            scan_dirs.append(cand)
+    checks: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("python", ("pyproject.toml", "requirements.txt", "setup.py")),
+        ("go", ("go.mod",)),
+        ("rust", ("Cargo.toml",)),
+        ("node-js-ts", ("package.json",)),
+        ("flutter-dart", ("pubspec.yaml",)),
+        ("java-jvm", ("pom.xml", "build.gradle", "build.gradle.kts")),
+        ("docker", ("Dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yaml", "compose.yml")),
+    )
+    for label, markers in checks:
+        if any((d / m).is_file() for d in scan_dirs for m in markers):
+            stacks.append(label)
+    if not stacks:
+        return ""
+    return f"[PROJECT-STACK]\nstacks={','.join(stacks)}; prefer repo native build/test commands (check AGENTS.md)."
+
+
+def _index_project_solutions(root: pathlib.Path, limit: int = 8) -> str:
+    sol_dir = root / "docs" / "solutions"
+    if not sol_dir.is_dir():
+        return ""
+    try:
+        files = sorted(
+            (p for p in sol_dir.glob("*.md") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime, p.name),
+            reverse=True,
+        )[:limit]
+    except OSError:
+        return ""
+    if not files:
+        return ""
+    lines: list[str] = []
+    total = 0
+    for fp in files:
+        title = fp.stem
+        try:
+            with fp.open("r", encoding="utf-8", errors="ignore") as fh:
+                for raw in fh:
+                    s = raw.strip()
+                    if s.startswith("# "):
+                        title = s[2:].strip()[:60]
+                        break
+        except OSError:
+            pass
+        entry = f"- {fp.name}: {title}"
+        if total + len(entry) > 580:
+            break
+        lines.append(entry)
+        total += len(entry) + 1
+    if not lines:
+        return ""
+    return "[PROJECT-SOLUTIONS]\n" + "\n".join(lines)
+
+
 def _load_project_context(cwd: str) -> str:
     if not cwd:
         return ""
@@ -1367,6 +1428,10 @@ def _load_project_context(cwd: str) -> str:
         return ""
 
     sections: list[str] = []
+    stack_txt = _detect_project_stacks(root)
+    if stack_txt:
+        sections.append(stack_txt)
+
     agents_txt = _read_capped(root / "AGENTS.md", 1200)
     if agents_txt:
         sections.append(f"[PROJECT-AGENTS]\n{agents_txt}")
@@ -1376,6 +1441,10 @@ def _load_project_context(cwd: str) -> str:
         if status_txt:
             sections.append(f"[PRODUCT-STATUS]\n{status_txt}")
             break
+
+    sol_txt = _index_project_solutions(root)
+    if sol_txt:
+        sections.append(sol_txt)
 
     return "\n".join(sections)
 
