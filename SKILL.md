@@ -27,6 +27,18 @@ python scripts/install_dev_skills.py --check                 # 只读校验完�
 python scripts/install_dev_skills.py --uninstall             # 仅卸下受管 Skill，保留自有 Skill
 ```
 
+## 团队一键初始化
+
+[`agents/`](agents/) 提供 8 个零依赖通用岗位子代理模板与说明（[`agents/README.md`](agents/README.md)）：`core` 预设 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外含 `ux`、`infra` 共 8 岗。一条命令同时安装工程 Skill 并生成多宿主子代理（Claude Code：`.claude/agents/<role>.md`；Codex CLI：`.codex/agents/<role>.toml`，其中 `reviewer` 固定 `sandbox_mode = "read-only"` 且不硬编码模型名；通用宿主：`.agents/agents/<role>.md`；多 Bot 宿主按 `bot.json` 动态扫描缺失岗位并支持 `--sync-bots`，不覆盖已有 `SOUL.md`）：
+
+```sh
+python scripts/init_team.py --apply                          # 全局安装 8 项技能 + core 6 岗子代理
+python scripts/init_team.py --apply --preset full            # 全部 8 岗（含 UX / Infra）
+python scripts/init_team.py --apply --scope project          # 仅装进当前仓库 .claude/.codex/.agents
+python scripts/init_team.py --check --preset full            # 只读校验技能、TOML 解析与漂移
+python scripts/init_team.py --uninstall                      # 仅卸载受管文件，保留自定义子代理
+```
+
 ## 最高优先级：先调研，优先复用成熟项目，只补最小缺口
 
 1. **先查再做。** 任何非平凡代码或流程，先查现有仓库、已安装 Skill、成熟开源项目及官方文档，逐项核对现有工具能覆盖哪些验收要求。
@@ -92,6 +104,7 @@ TEAM_GUARD=off <命令>                        # 临时旁路单次拦截
 
 按需查阅，均不是日常开工必经步骤：
 
+- `scripts/init_team.py`：跨平台一键初始化 8 项工程 Skill 与多岗位子代理（支持 `--preset core|full`、`--scope user|project`、`--check`、`--uninstall` 与 `--sync-bots`）。
 - `scripts/install_dev_skills.py`：跨平台安装/核验/卸载 8 项模块化工程 Skill（支持 `--role` 岗位预设与路径去重）。
 - `scripts/verify_ready.py`：7 项提交前机械检查（纯标准库，支持 `--json`）。
 - `scripts/install_hooks.py`：跨平台安装/检查/卸载 `team-guard` v4.0 钩子与全局 Git 链式钩子。

@@ -4,7 +4,7 @@
 
 *An open-source engineering skill suite for AI coding teams — focused on real implementation, root-cause debugging, frontend UI craft, real-browser QA, five-axis review, safe migration, and production shipping.*
 
-[30 秒安装](#30-秒跨平台安装) · [8 项工程 Skill](#8-项模块化工程-skill) · [team-guard v4.0](#team-guard-v40-与-7-项提交前机检) · [附录：可选辅助工具](#附录可选辅助工具)
+[30 秒安装](#30-秒跨平台安装) · [团队一键初始化](#团队一键初始化) · [8 项工程 Skill](#8-项模块化工程-skill) · [team-guard v4.0](#team-guard-v40-与-7-项提交前机检) · [附录：可选辅助工具](#附录可选辅助工具)
 
 | AI 编码常见翻车点 | 加载本套件后如何兜底 |
 | --- | --- |
@@ -42,6 +42,25 @@ python scripts/install_dev_skills.py --uninstall
 常见可选参数：`--home <目录>` 覆盖用户主目录、`--target <目录>` 显式指定目标目录、`--json` 输出机器可读报告。
 
 > 不想安装到全局目录？也可以直接把 [`SKILL.md`](SKILL.md) 或对应 `skills/<name>/SKILL.md` 的内容交给你的编程助手读取。
+
+## 团队一键初始化
+
+想要一次配齐 **8 项工程 Skill + 多岗位子代理**？使用 [`scripts/init_team.py`](scripts/init_team.py) 搭配 [`agents/`](agents/) 下的 8 个通用岗位模板（说明见 [`agents/README.md`](agents/README.md)）：`core` 预设包含 6 岗（`architect`、`frontend`、`backend`、`reviewer`、`qa`、`devops`），`full` 预设额外包含 `ux` 与 `infra` 共 8 岗。
+
+```sh
+python scripts/init_team.py --apply                          # 全局安装 8 项技能 + core 6 岗子代理
+python scripts/init_team.py --apply --preset full            # 全部 8 岗（含 UX / Infra）
+python scripts/init_team.py --apply --scope project          # 仅装进当前仓库 .claude/.codex/.agents
+python scripts/init_team.py --check --preset full            # 只读校验技能、TOML 解析与漂移
+python scripts/init_team.py --uninstall                      # 仅卸载受管文件，保留自定义子代理
+```
+
+生成的多宿主布局：
+
+- **Claude Code**：`.claude/agents/<role>.md`（或 `~/.claude/agents/<role>.md`）
+- **Codex CLI**：`.codex/agents/<role>.toml`（或 `~/.codex/agents/<role>.toml`，`reviewer` 固定 `sandbox_mode = "read-only"`，不硬编码模型名以便继承会话模型）
+- **通用宿主**：`.agents/agents/<role>.md`（或 `~/.agents/agents/<role>.md`）
+- **多 Bot 宿主**：自动按 `bot.json` 名称动态扫描缺失岗位，并支持 `--sync-bots`（绝不覆盖已有 `SOUL.md`）；受管文件记录在 `.team-worker-agents.json`，`--uninstall` 不影响自定义子代理。
 
 ## 8 项模块化工程 Skill
 
@@ -107,11 +126,13 @@ python -X utf8 -B scripts/verify_ready.py . --json
 ```text
 SKILL.md                        给 AI 编程助手的总入口规程
 skills/                         8 项零依赖模块化工程 Skill 与 UPSTREAM.md（开源许可致谢）
+agents/                         8 个多岗位子代理模板与 README.md
 hooks/team_guard.py             team-guard v4.0 工程红线 Hook 主引擎
+scripts/init_team.py            跨平台一键初始化 8 项技能与多岗位子代理
 scripts/install_dev_skills.py   跨平台 8 项工程 Skill 安装/角色预设/核验/卸载器
 scripts/install_hooks.py        跨平台 team-guard Hook 与 Git 链式钩子安装器
 scripts/verify_ready.py         7 项提交前机械检查（纯标准库，支持 --json）
-tests/                          随包单元与集成测试（含 test_install_dev_skills.py）
+tests/                          随包单元与集成测试（含 test_init_team.py 与 test_install_dev_skills.py）
 ```
 
 ## 附录：可选辅助工具
