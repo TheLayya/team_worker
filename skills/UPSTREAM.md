@@ -1,0 +1,12 @@
+# Upstream Credits & License Attribution
+
+This modular engineering skill suite adapts core practices from the following open-source repositories. All adapted guidance is rewritten into portable, framework-agnostic `SKILL.md` modules tailored for real end-to-end software development.
+
+| Upstream Repository | License | Practices Adapted |
+| --- | --- | --- |
+| [obra/superpowers](https://github.com/obra/superpowers) | MIT | Systematic debugging (root-cause-first iron law, multi-boundary instrumentation), TDD red-green discipline, verification-before-completion anti-rationalization rules |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | MIT | Public-seam vertical-slice TDD, anti-tautology & anti-mock-drift checks, bug diagnosis feedback loop, deep-module spec and ticket slicing |
+| [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | MIT | Five-axis code review, DevTools real-browser verification, frontend UI craft, safe deprecation/migration closure, production launch readiness |
+| [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 | Anti-generic-AI design vocabulary and visual audit criteria (paired directly with frontend/UX workflows where installed) |
+
+Each skill in this directory is intentionally self-contained, zero-dependency Markdown with no hidden host lock-in, no `disable-model-invocation` flags, and no external SaaS requirements.
