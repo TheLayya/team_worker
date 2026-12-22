@@ -90,6 +90,17 @@ python scripts/init_team.py --uninstall                      # 仅卸载受管�
 3. **深模块、浅接口。** 按职责与信息隐藏拆模块，不按固定行数硬拆，不造纯透传 helper；走务实捷径时留一行 `shortcut: <上限>, <何时升级>`。
 4. **诚实汇报，不伪造成功。** 开发完成、独立复核、发布就绪、客户签收分开说；没跑的检查明确写未测，外部阻塞直接说明失败点与最小解锁条件。
 
+### UI 视觉硬门禁
+
+页面结构、样式、导航、弹窗、抽屉或交互视觉改动必须有真实浏览器证据。构建、单测、截图文件存在和 HTTP 200 都不能替代视觉验收。
+
+- 开工前固定 `1440x900`、`1280x720`、`390x844` 视觉基线，保留首页和一个核心页的空库/有数据截图，记录页面、提交、入口资源哈希和数据状态。
+- 证据单位是 `commit × page × viewport × dataState`。manifest 记录 `projectRoot` 或 `--expected-commit`、当前 Git HEAD 对齐的 `commit`、`entryAssetHash`、真实可见导航点击、viewport、UA、`dataState`、`capturedAt`、截图哈希和人工复核记录。提交、资源或截图哈希漂移直接 `BLOCKED`。
+- 每页覆盖三视口的 `empty`、`seeded`、`loading`、`error`。关键任务必须从真实可见导航点击到达，手输 URL 不能充证据。
+- 机器门禁检查 `scrollWidth`、console/pageerror/unhandledrejection、同源 API 错误、visible DOM text 黑话复扫、PNG MIME 与解码尺寸、破图/拉伸、对比度数值范围、Token 单源、`h1` 层级和关键入口遮挡。
+- `changedPages` 与 `routeManifest` 必须闭包一致。非提交者双人盲签需绑定 `openedAt`、row key、截图哈希。机器只能校验记录绑定，不能证明人真的打开和理解截图。
+- 入口 `python -X utf8 -B scripts/ui_visual_gate.py <manifest.json>`，结果为 `PASS`、`FAIL` 或 `BLOCKED`，并写下一笔不同页面迁移验证。
+
 ## 验证交付结果
 
 1. 在目标项目的正确工作目录跑最相关原生测试和构建；宿主机缺运行时可用容器执行真实编测。

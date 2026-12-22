@@ -2,6 +2,7 @@
 setlocal
 if /i "%~1"=="project" goto project
 if /i "%~1"=="signoff" goto signoff
+if /i "%~1"=="ui-gate" goto ui-gate
 cd /d "%~dp0"
 if /i "%~1"=="test" goto test
 if /i "%~1"=="check" goto test
@@ -23,6 +24,10 @@ exit /b %ERRORLEVEL%
 :signoff
 shift
 python -I -S -X utf8 -B "%~dp0scripts\customer_signoff.py" %*
+exit /b %ERRORLEVEL%
+
+:ui-gate
+python -I -S -X utf8 -B "%~dp0scripts\ui_visual_gate.py" %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %ERRORLEVEL%
 :dispatch
 python -X utf8 -B scripts\dispatch_check.py "%~2"

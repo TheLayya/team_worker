@@ -5,6 +5,10 @@ if [[ ${1:-} != project && ${1:-} != signoff ]]; then
   cd "$(dirname "$0")"
 fi
 case "${1:-help}" in
+  ui-gate)
+    shift
+    python -I -S -X utf8 -B "$(dirname "$0")/scripts/ui_visual_gate.py" "$@"
+    ;;
   test|check)
     python -X utf8 -B -m pytest -p no:cacheprovider tests -q
     ;;
