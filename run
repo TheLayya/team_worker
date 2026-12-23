@@ -1,16 +1,85 @@
 #!/usr/bin/env bash
-# Local entry point for the production-project skill. No install, deploy or delete steps.
+# One entry point. `run` with no args lists what exists.
+# On Windows, run it through Git bash: "C:/Program Files/Git/bin/bash.exe" run check
+
 set -euo pipefail
-if [[ ${1:-} != project && ${1:-} != signoff ]]; then
+if [[ ${1:-} != project && ${1:-} != signoff && ${1:-} != ui-gate ]]; then
   cd "$(dirname "$0")"
 fi
+
+bot="${BOT:-$HOME/.orca/bots/bot}"
+hosts="${HOSTS:-$HOME}"
+
+
 case "${1:-help}" in
-  ui-gate)
-    shift
-    python -I -S -X utf8 -B "$(dirname "$0")/scripts/ui_visual_gate.py" "$@"
+  test)
+    python -X utf8 -B -m pytest tests -q
     ;;
-  test|check)
-    python -X utf8 -B -m pytest -p no:cacheprovider tests -q
+  check)
+    python -X utf8 -B -m pytest tests -q
+    ruff check scripts/
+    # Tests create __pycache__; clear it before the self-check counts junk.
+    find . -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+    [ -f scripts/restore_role_skills.py ] && python -X utf8 -B scripts/restore_role_skills.py --verify
+    # Stale deployment is a red build.
+    # Deploy gate only in the repo: role-skills/ is repo-only, not shipped.
+    # All six, not just the bot-local one.
+    if [ -d "role-skills" ]; then
+      for d in "$bot/skills" "$bot/.agents/skills" "$bot/.claude/skills" \
+               "$hosts/.agents/skills" "$hosts/.claude/skills" "$hosts/.codex/skills"; do
+        t="$d/production-project"
+        [ -d "$t" ] || continue
+        python -X utf8 -B scripts/deploy_skill.py --target "$t" --check >/dev/null || {
+          echo "DEPLOY_STALE: $t is behind this tree" >&2
+          echo "  run: ./run deploy" >&2
+          exit 1
+        }
+      done
+    fi
+    python -X utf8 -B scripts/self_check.py
+    ;;
+  verify)
+    set +e
+    python -X utf8 -m protect_context.cli verify --timeout 300 -- python -X utf8 -B -m pytest tests -q
+    vr=$?
+    set -e
+    python -X utf8 -m protect_context.cli evidence
+    if [ "$vr" -ne 0 ]; then
+      echo
+      echo "FAILED. Distilling the failure into a draft:"
+      python -X utf8 -B scripts/distill.py .agent-guard/verify_runs.jsonl
+    fi
+    exit "$vr"
+    ;;
+  auth)
+    shift
+    python -X utf8 -B scripts/authorization_boundary.py "$@"
+    ;;
+  dispatch)
+    python -X utf8 -B scripts/dispatch_check.py "${2:-}"
+    ;;
+  hook)
+    shift
+    python -X utf8 -B scripts/hook_gate.py "$@"
+    ;;
+  kb)
+    shift
+    python -X utf8 -B scripts/knowledge_base.py . "$@"
+    ;;
+  roles)
+    shift
+    python -X utf8 -B scripts/restore_role_skills.py "$@"
+    ;;
+  vitest)
+    shift
+    python -X utf8 -B scripts/pytest_vitest_json.py "$@"
+    ;;
+  status)
+    python -X utf8 -B scripts/status.py
+    ;;
+  workers)
+    shift
+    python -X utf8 -B scripts/worker_status.py "$@"
     ;;
   project)
     if (( $# > 2 )); then echo '{"error":"usage: run project [directory]"}'; exit 2; fi
@@ -20,31 +89,61 @@ case "${1:-help}" in
     shift
     python -I -S -X utf8 -B "$(dirname "$0")/scripts/customer_signoff.py" "$@"
     ;;
-  dispatch)
-    python -X utf8 -B scripts/dispatch_check.py "${2:-}"
-    ;;
-  status)
-    python -X utf8 -B scripts/status.py
-    ;;
-  vitest)
+  ui-gate)
     shift
-    python -X utf8 -B scripts/pytest_vitest_json.py "$@"
+    python -I -S -X utf8 -B "$(dirname "$0")/scripts/ui_visual_gate.py" "$@"
+    ;;
+  distill)
+    [ -z "${2:-}" ] && { echo "usage: run distill <log or report path>" >&2; exit 2; }
+    python -X utf8 -B scripts/distill.py "$2"
     ;;
   audit)
-    python -X utf8 -B scripts/root_triage.py "${2:-.}" --markdown --json
+    python -X utf8 -B scripts/root_triage.py .
     ;;
-  help|--help|-h|"")
-    echo "run test|check    - package tests"
-    echo "run project [dir] - read-only project discovery (JSON; commands are suggestions)"
-    echo "run signoff <record.json> - offline signoff record check"
-    echo "run dispatch <brief|->   - dispatch brief precheck"
-    echo "run status        - this skill's own numbers"
-    echo "run vitest <args> - pytest result to Vitest JSON"
-    echo "run audit [dir]   - Markdown inventory (read-only JSON)"
+  deploy)
+    # Six separate copies; orca reads the host ones, the bot reads its own.
+    for d in "$bot/skills" "$bot/.agents/skills" "$bot/.claude/skills" \
+             "$hosts/.agents/skills" "$hosts/.claude/skills" "$hosts/.codex/skills"; do
+      echo "--> $d/production-project"
+      python -X utf8 -B scripts/deploy_skill.py --target "$d/production-project" --apply
+    done
+    # Last gate: files on disk mean nothing if orca does not list the skill.
+    if ! orca skills installed 2>/dev/null | grep -q "production-project ("; then
+      echo "DEPLOY_NOT_VISIBLE: files copied but orca does not list production-project" >&2
+      echo "  check: orca skills installed | grep production-project" >&2
+      exit 1
+    fi
+    echo "orca sees the skill. done."
+    ;;
+  clean)
+    find . -name __pycache__ -type d -prune -exec rm -rf {} +
+    find . -name .pytest_cache -type d -prune -exec rm -rf {} +
+    echo cleaned
+    ;;
+  help)
+    echo "run test    - the suite"
+    echo "run check   - suite plus the six self-check questions"
+    echo "run verify  - record evidence, prints ev-XXXX"
+    echo "run audit   - root triage on this tree"
+    echo "run deploy  - push to the bot that runs this skill"
+    echo "run clean   - drop __pycache__ and .pytest_cache"
+    echo "run status   - compute the numbers: scripts, tests, knowledge, deploys"
+    echo "run project [directory] - read-only JSON for caller's project; suggestions only"
+    echo "run workers  - inspect Orca worker lifecycle; --gate checks closure"
+    echo "run signoff <record.json> - customer receipt record gate (offline)"
+    echo "run ui-gate <manifest.json> - real-browser visual evidence gate"
+    echo "run distill <log> - turn a log into a lesson draft"
+    echo "run auth <classify|require> ... - authorization boundary"
+    echo "run dispatch <file|-> - does the brief name skill/validator/owner/acceptance"
+    echo "run hook <check|unlock> ... - refuse writes to protected paths"
+    echo "run kb <add|search|stats> ... - knowledge base"
+    echo "run roles <--verify|--apply> - role skill restore / drift check"
+    echo "run vitest <args> - pytest result to vitest JSON"
     ;;
   *)
+    # 未知目标曾掉进 help|*)，静默打印帮助并 exit 0 —— 打错一个字看起来像成功。
     echo "unknown target: $1" >&2
-    echo "available: test check project signoff dispatch status vitest audit help" >&2
+    echo "available: test check verify audit deploy clean status project workers signoff ui-gate distill help" >&2
     exit 2
     ;;
 esac

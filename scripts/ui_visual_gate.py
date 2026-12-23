@@ -13,14 +13,17 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-VIEWPORTS = {(1440, 900), (1280, 720), (390, 844)}
+VIEWPORTS = {(3840, 2160), (2560, 1440), (1440, 900), (1280, 720), (390, 844)}
+PAGE_TYPES = {"reading", "workspace", "form_detail"}
+ROLE_LENS_ROLES = {"end_user", "manager", "owner"}
 DATA_STATES = {"empty", "seeded"}
 EXTRA_STATES = {"loading", "error"}
 REQUIRED_MACHINE_KEYS = (
     "scrollWidth", "consoleErrors", "pageErrors", "unhandledRejections",
     "sameOriginApiErrors", "visibleText", "visibleBlacklistedText",
     "brokenImages", "stretchedImages", "contrastViolations", "tokenSource",
-    "headingHierarchy", "keyEntrypoints",
+    "headingHierarchy", "keyEntrypoints", "viewportWidth", "containerRect",
+    "sideGutters", "utilizationRatio", "pageType",
 )
 BLACKLIST_RE = re.compile(
     r"(?:/api/|\b(?:enabled|sourceRetained|AUTH_REQUIRED|HTTP\s*[45]\d\d)\b|"
@@ -123,6 +126,51 @@ def check_machine(machine, label: str) -> list[str]:
     if missing:
         raise GateError(f"{label}.machine: missing {', '.join(missing)}")
     failures: list[str] = []
+    viewport_width = machine["viewportWidth"]
+    if isinstance(viewport_width, bool) or not isinstance(viewport_width, int) or viewport_width not in {3840, 2560, 1440, 1280, 390}:
+        raise GateError(f"{label}.machine.viewportWidth: use 3840, 2560, 1440, 1280 or 390")
+    page_type = machine["pageType"]
+    if page_type not in PAGE_TYPES:
+        raise GateError(f"{label}.machine.pageType: use reading, workspace or form_detail")
+    rect = machine["containerRect"]
+    if not isinstance(rect, dict):
+        raise GateError(f"{label}.machine.containerRect: expected object")
+    for key in ("left", "right", "width"):
+        value = rect.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise GateError(f"{label}.machine.containerRect.{key}: expected finite number >= 0")
+    if rect["width"] <= 0 or rect["left"] + rect["width"] > viewport_width + 1:
+        raise GateError(f"{label}.machine.containerRect: outside viewport")
+    if abs(rect["right"] - (rect["left"] + rect["width"])) > 2:
+        raise GateError(f"{label}.machine.containerRect.right: must equal left + width")
+    gutters = machine["sideGutters"]
+    if not isinstance(gutters, dict):
+        raise GateError(f"{label}.machine.sideGutters: expected object")
+    for key in ("left", "right"):
+        value = gutters.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise GateError(f"{label}.machine.sideGutters.{key}: expected finite number >= 0")
+    if abs(gutters["left"] - rect["left"]) > 2 or abs(gutters["right"] - (viewport_width - rect["left"] - rect["width"])) > 2:
+        raise GateError(f"{label}.machine.sideGutters: does not match container rect")
+    utilization = machine["utilizationRatio"]
+    if isinstance(utilization, bool) or not isinstance(utilization, (int, float)) or not math.isfinite(utilization) or not 0 <= utilization <= 1:
+        raise GateError(f"{label}.machine.utilizationRatio: expected number in [0, 1]")
+    expected_utilization = rect["width"] / viewport_width
+    if abs(utilization - expected_utilization) > 0.02:
+        raise GateError(f"{label}.machine.utilizationRatio: does not match container width")
+    if viewport_width >= 2560 and page_type == "workspace" and utilization < 0.55:
+        failures.append("workspace container too narrow on wide viewport")
+    if viewport_width >= 2560 and page_type == "reading" and utilization > 0.72:
+        failures.append("reading column too wide on wide viewport")
+    if viewport_width >= 1280 and page_type == "form_detail" and utilization < 0.42:
+        failures.append("form/detail container too narrow")
+    if page_type == "form_detail":
+        if not nonempty_string(machine.get("containerRule"), f"{label}.machine.containerRule"):
+            raise GateError(f"{label}.machine.containerRule: required for form_detail")
+        if not nonempty_string(machine.get("widthRationale"), f"{label}.machine.widthRationale"):
+            raise GateError(f"{label}.machine.widthRationale: required for form_detail")
+    if viewport_width == 390 and machine["scrollWidth"] is True:
+        failures.append("mobile horizontal overflow")
     if not isinstance(machine["scrollWidth"], bool):
         raise GateError(f"{label}.machine.scrollWidth: expected boolean")
     if machine["scrollWidth"]:
@@ -183,6 +231,81 @@ def check_machine(machine, label: str) -> list[str]:
 
 def row_key(page_name: str, width: int, height: int, state: str) -> str:
     return f"{page_name}|{width}x{height}|{state}"
+
+
+def check_role_lens(role_lens, page_route: str, label: str) -> list[str]:
+    if not isinstance(role_lens, list) or len(role_lens) != len(ROLE_LENS_ROLES):
+        raise GateError(f"{label}.roleLens: provide exactly end_user, manager and owner")
+    seen: set[str] = set()
+    machine_failures: list[str] = []
+    required_text = ("situation", "task", "judgment", "success", "nextAction", "keyAction", "uncovered")
+    for index, lens in enumerate(role_lens):
+        item_label = f"{label}.roleLens[{index}]"
+        if not isinstance(lens, dict):
+            raise GateError(f"{item_label}: expected object")
+        role = nonempty_string(lens.get("role"), f"{item_label}.role")
+        if role not in ROLE_LENS_ROLES or role in seen:
+            raise GateError(f"{item_label}.role: use each of end_user, manager and owner once")
+        seen.add(role)
+        if not isinstance(lens.get("applicable"), bool):
+            raise GateError(f"{item_label}.applicable: expected boolean")
+        if lens["applicable"]:
+            for field in required_text:
+                nonempty_string(lens.get(field), f"{item_label}.{field}")
+        else:
+            reason = lens.get("notApplicableReason")
+            role_evidence = lens.get("roleEvidence")
+            if (not isinstance(reason, str) or not reason.strip()) and (not isinstance(role_evidence, str) or not role_evidence.strip()):
+                raise GateError(f"{item_label}: applicable=false requires notApplicableReason or roleEvidence")
+        route = lens.get("evidenceRoute")
+        if not isinstance(route, list) or any(not isinstance(entry, str) or not entry.strip() for entry in route):
+            raise GateError(f"{item_label}.evidenceRoute: expected string array")
+        viewport_states = lens.get("viewportDataStates")
+        if not isinstance(viewport_states, list) or not viewport_states:
+            raise GateError(f"{item_label}.viewportDataStates: provide viewport/data-state evidence")
+        for state_index, state_item in enumerate(viewport_states):
+            state_label = f"{item_label}.viewportDataStates[{state_index}]"
+            if not isinstance(state_item, dict):
+                raise GateError(f"{state_label}: expected object")
+            viewport = nonempty_string(state_item.get("viewport"), f"{state_label}.viewport")
+            if viewport not in {f"{width}x{height}" for width, height in VIEWPORTS}:
+                raise GateError(f"{state_label}.viewport: use a gate viewport")
+            data_state = nonempty_string(state_item.get("dataState"), f"{state_label}.dataState").lower()
+            if data_state not in DATA_STATES | EXTRA_STATES:
+                raise GateError(f"{state_label}.dataState: use empty, seeded, loading or error")
+        if lens["applicable"]:
+            if page_route not in route:
+                raise GateError(f"{item_label}.evidenceRoute: must include the visible page route")
+            if lens["uncovered"].strip().lower() not in {"none", "无", "无未覆盖项"}:
+                machine_failures.append(f"{item_label}.uncovered={lens['uncovered'].strip()}")
+        elif lens.get("uncovered") is not None and not isinstance(lens.get("uncovered"), str):
+            raise GateError(f"{item_label}.uncovered: expected string when provided")
+        role_text = "\n".join(str(lens.get(field, "")) for field in required_text + ("evidenceRoute", "notApplicableReason", "roleEvidence"))
+        if BLACKLIST_RE.search(role_text):
+            machine_failures.append(f"{item_label}: visible role lens contains technical jargon")
+    if seen != ROLE_LENS_ROLES:
+        raise GateError(f"{label}.roleLens: missing role entry")
+    return machine_failures
+
+
+def check_migration_role_evidence(value, label: str) -> None:
+    if not isinstance(value, list) or len(value) != len(ROLE_LENS_ROLES):
+        raise GateError(f"{label}: provide end_user, manager and owner evidence before UI design")
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        item_label = f"{label}[{index}]"
+        if not isinstance(item, dict):
+            raise GateError(f"{item_label}: expected object")
+        role = nonempty_string(item.get("role"), f"{item_label}.role")
+        if role not in ROLE_LENS_ROLES or role in seen:
+            raise GateError(f"{item_label}.role: use each declared role once")
+        seen.add(role)
+        for field in ("task", "judgment", "evidenceRoute", "uncovered"):
+            nonempty_string(item.get(field), f"{item_label}.{field}")
+        if BLACKLIST_RE.search("\n".join(str(item.get(field, "")) for field in ("task", "judgment", "evidenceRoute"))):
+            raise GateError(f"{item_label}: role evidence contains technical jargon")
+    if seen != ROLE_LENS_ROLES:
+        raise GateError(f"{label}: missing role evidence")
 
 
 def check_review(review, submitter: str, screenshot_hash: str, expected_row_key: str, label: str) -> None:
@@ -266,6 +389,7 @@ def validate(path: str, expected_commit: str | None = None) -> dict:
             raise GateError(f"{label}: expected object")
         page_name = nonempty_string(page.get("page"), f"{label}.page")
         page_route = nonempty_string(page.get("route"), f"{label}.route")
+        machine_failures.extend(f"{label}: {item}" for item in check_role_lens(page.get("roleLens"), page_route, label))
         evidence = page.get("evidence")
         if not isinstance(evidence, list):
             raise GateError(f"{label}.evidence: expected array")
@@ -286,7 +410,7 @@ def validate(path: str, expected_commit: str | None = None) -> dict:
             except (KeyError, TypeError, ValueError) as exc:
                 raise GateError(f"{row_label}.viewport: width and height are required integers") from exc
             if (width, height) not in VIEWPORTS:
-                raise GateError(f"{row_label}.viewport: use 1440x900, 1280x720 or 390x844")
+                raise GateError(f"{row_label}.viewport: use 3840x2160, 2560x1440, 1440x900, 1280x720 or 390x844")
             state = nonempty_string(row.get("dataState"), f"{row_label}.dataState").lower()
             if state not in DATA_STATES | EXTRA_STATES:
                 raise GateError(f"{row_label}.dataState: use empty, seeded, loading or error")
@@ -304,11 +428,17 @@ def validate(path: str, expected_commit: str | None = None) -> dict:
             clicks = row.get("routeClicks")
             if not isinstance(clicks, list) or not clicks or any(not isinstance(item, str) or not item.strip() for item in clicks):
                 raise GateError(f"{row_label}.routeClicks: real visible navigation clicks are required")
-            if row.get("typedUrl") is True or page_route not in clicks:
+            typed_url = row.get("typedUrl")
+            if not isinstance(typed_url, bool) or typed_url is not False:
+                raise GateError(f"{row_label}.typedUrl: must be boolean false")
+            if page_route not in clicks:
                 raise GateError(f"{row_label}.routeClicks: typed URL or missing visible route click")
             key = row_key(page_name, width, height, state)
             check_review(row.get("review"), submitter, screenshot_hash, key, row_label)
-            machine_failures.extend(f"{row_label}: {item}" for item in check_machine(row.get("machine"), row_label))
+            machine = row.get("machine")
+            if isinstance(machine, dict) and machine.get("viewportWidth") != width:
+                raise GateError(f"{row_label}.machine.viewportWidth: does not match evidence viewport")
+            machine_failures.extend(f"{row_label}: {item}" for item in check_machine(machine, row_label))
             evidence_count += 1
             unique_key = (page_name, width, height, state)
             if unique_key in seen_keys:
@@ -329,6 +459,7 @@ def validate(path: str, expected_commit: str | None = None) -> dict:
         raise GateError("nextMigrationValidation.page: must be a different page")
     if not nonempty_string(migration.get("method"), "nextMigrationValidation.method"):
         raise GateError("nextMigrationValidation.method: required")
+    check_migration_role_evidence(migration.get("roleEvidence"), "nextMigrationValidation.roleEvidence")
     status = "FAIL" if machine_failures else "PASS"
     return {"status": status, "commit": commit, "entryAssetHash": entry_hash, "pages": len(pages), "evidence": evidence_count, "machineFailures": machine_failures, "nextMigrationValidation": migration}
 
